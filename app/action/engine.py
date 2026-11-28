@@ -112,7 +112,7 @@ class ActionEngine:
         action = self.spec.actions.get(call.action)
         if action is None:
             raise _common(404, ERROR, "INPUT", "NOT_FOUND", {"action": call.action})
-        inputs = self._validate_input(action, call.body)
+        inputs = self._validate_input(action, call.body, user)
 
         call.target_type = action.target
         call.target_id = inputs[action.target_key]
@@ -140,7 +140,7 @@ class ActionEngine:
         call.actor_role = self.store.attr(user, "role")
         return user
 
-    def _validate_input(self, action: ActionSpec, body: Any) -> dict[str, Any]:
+    def _validate_input(self, action: ActionSpec, body: Any, user: Any) -> dict[str, Any]:
         if not isinstance(body, Mapping):
             raise _invalid([{"field": None, "problem": "요청 본문은 JSON 객체여야 합니다"}])
         problems = [
@@ -152,14 +152,14 @@ class ActionEngine:
         for name, spec in action.input.items():
             value = body.get(name)
             values[name] = value
-            problem = self._input_problem(spec, value)
+            problem = self._input_problem(spec, value, user)
             if problem:
                 problems.append({"field": name, "problem": problem, "value": value})
         if problems:
             raise _invalid(problems)
         return values
 
-    def _input_problem(self, spec: InputField, value: Any) -> str | None:
+    def _input_problem(self, spec: InputField, value: Any, user: Any) -> str | None:
         if value is None:
             return "필수값입니다" if spec.required else None
         if spec.type == "int" and (not isinstance(value, int) or isinstance(value, bool)):
@@ -170,9 +170,20 @@ class ActionEngine:
             return f"{', '.join(spec.values)} 중 하나여야 합니다"
         if spec.max_length is not None and len(value) > spec.max_length:
             return f"{spec.max_length}자 이하여야 합니다"
-        if spec.ref and self.store.get(spec.ref, value) is None:
+        if spec.ref and not self._visible_ref(spec.ref, value, user):
             return f"없는 {spec.ref}입니다"
         return None
+
+    def _visible_ref(self, type_name: str, value: Any, user: Any) -> bool:
+        """입력이 가리키는 객체가 있고 보이는가.
+
+        보이지 않는 객체도 없는 객체와 같은 422다. 대상의 404와 같은 이유로, 응답이 다르면
+        다른 회사 객체가 있다는 사실이 새어 나간다.
+        """
+        obj = self.store.get(type_name, value)
+        if obj is None:
+            return False
+        return self.visibility is None or self.visibility.allows(self.store, user, type_name, obj)
 
     def _check_permission(self, action: ActionSpec, call: _Call) -> None:
         if call.actor_role not in action.allowed_roles:
