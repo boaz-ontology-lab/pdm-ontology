@@ -1,0 +1,20 @@
+# OpenMetadata 테이블 소유자와, 객체가 아닌 테이블의 설명 (#23)
+# scripts/om_catalog.py가 make om-ingest 다음에 붙인다.
+# 객체가 보는 테이블(source, timeseries source)의 설명은 ontology/objects.yaml에서 가져온다.
+
+# 소유자: 그 테이블 값이 이상할 때 대답할 수 있는 팀
+owners:
+  raw: Part A    # 원본과 합성 데이터를 만들고 적재한다
+  ref: Part A
+  core: Part A   # raw와 ops를 합친 뷰
+  ops: Part C    # 데모 액션이 쓴다
+
+tables:
+  raw.machines: "원본 설비 목록 (모델, 사용 연수). 벤더를 붙인 것은 core.machine 뷰다"
+  raw.maintenance: "원본 부품 교체 기록 3,286건. 액션 기록을 합친 것은 core.maintenance 뷰다"
+  raw.vendor_models: "모델별 납품 벤더 (합성). 모델 하나는 벤더 하나에만 속한다 (결정 5)"
+  ref.error_component_map: "에러 종류가 가리키는 부품. indicates 링크와 riskLevel HIGH 판정에 쓴다"
+  ref.hidden_maintenance: "데모용으로 없는 것으로 보는 원본 교체 기록 (결정 14). core.maintenance가 뺀다"
+  ops.maintenance_log: "교체 완료 액션이 쓰는 교체 기록. 번호는 원본 뒤 3287부터 이어진다"
+  ops.machine_state: "재가동 기록. 첫 재가동 때 행이 생긴다. status는 저장하지 않는다 (결정 12)"
+  ops.audit_log: "액션 호출마다 한 행 남기는 감사 로그. 추가만 할 수 있다"

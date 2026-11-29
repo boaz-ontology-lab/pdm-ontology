@@ -55,6 +55,9 @@ def pull(token: str) -> None:
     query = f"database={DATABASE}&fields=tags,columns&limit=1000"
     tables = call(f"/tables?{query}", token)["data"]
     data = snapshot(tables)
+    if not data["tags"]:
+        # 빈 스냅샷이면 VENDOR 행 필터와 가림이 모두 풀린다. 새로 띄운 OpenMetadata에서 생긴다
+        sys.exit(f"{CLASSIFICATION} 태그가 하나도 없어 파일을 쓰지 않았다. make om-tags-push 먼저")
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     SNAPSHOT.write_text(HEADER + text, encoding="utf-8")
     counts = {tag: sum(map(len, kinds.values())) for tag, kinds in data["tags"].items()}

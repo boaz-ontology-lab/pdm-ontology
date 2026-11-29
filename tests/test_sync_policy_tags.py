@@ -1,5 +1,7 @@
 """sync_policy_tags.snapshot이 OpenMetadata 응답을 policy_tags.yaml 형식으로 바꾸는지 본다."""
 
+import pytest
+import sync_policy_tags
 import yaml
 from sync_policy_tags import DATABASE, SNAPSHOT, snapshot
 
@@ -29,3 +31,13 @@ def test_snapshot_matches_committed_file():
     got = snapshot(list(tables.values()))
     assert got["synced_from"] == "openmetadata"
     assert got["tags"] == committed["tags"]
+
+
+def test_pull_refuses_empty_snapshot(monkeypatch):
+    # 태그가 없는 OpenMetadata(새로 띄운 직후)에서 받으면 VENDOR 제한이 풀린 파일이 생긴다
+    before = SNAPSHOT.read_text(encoding="utf-8")
+    table = {"fullyQualifiedName": f"{DATABASE}.raw.errors", "tags": [], "columns": []}
+    monkeypatch.setattr(sync_policy_tags, "call", lambda *a, **k: {"data": [table]})
+    with pytest.raises(SystemExit):
+        sync_policy_tags.pull("token")
+    assert SNAPSHOT.read_text(encoding="utf-8") == before
