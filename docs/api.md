@@ -210,7 +210,7 @@ GET /objects/Machine/17/sensorReadings?from=2016-01-01T03:00:00&to=2016-01-01T06
 어떤 목록 조회든(객체 목록, 링크, 센서 시계열) `?explain=true`를 붙이면, 엔진이 만든 SQL과 적용된 정책을 함께 돌려준다. 발표와 디버깅용이다.
 
 - `sql`은 `items`를 고른 SELECT 문에 파라미터 값을 채운 문자열이다. `total`을 센 문장은 넣지 않는다.
-- `policy`는 벤더 정책(#19)을 붙이면 들어간다. 그 전에는 `sql`만 있다. 모양은 `ontology/policies.yaml`을 읽은 `rowFilter`(규칙과 설명 목록)와 `maskedColumns`(이름순)이고, 걸린 것만 담는다. 예시는 venA의 설비 목록이라 행 필터만 있고, 가림은 센서 시계열(`raw.telemetry`)에만 나온다.
+- `policy`는 이 조회가 읽는 테이블(객체 목록과 링크는 도착 객체의 source, 센서 시계열은 `raw.telemetry`)에 실행자의 역할로 걸린 정책이다. 모양은 `ontology/policies.yaml`을 읽은 `rowFilter`(규칙과 설명 목록)와 `maskedColumns`(DB 컬럼 이름, 이름순)이고, 걸린 것만 담는다. 걸린 것이 없으면(MANAGER 등 `policies.yaml`에 없는 역할) `{}`다. 예시는 venA의 설비 목록이라 행 필터만 있고, 가림은 센서 시계열에만 나온다.
 - `explain`은 `true`, `false`만 받는다. 다른 값은 422 `INVALID_INPUT`이다.
 
 ```json
@@ -229,11 +229,15 @@ GET /objects/Machine/17/sensorReadings?from=2016-01-01T03:00:00&to=2016-01-01T06
 
 | 대상 | VENDOR가 보는 것 |
 |---|---|
-| 설비, 에러, 고장, 교체 기록, 작업지시, 점검 요청 | 자기 회사 모델의 설비와 그 기록만 |
+| 설비, 에러, 고장, 교체 기록, 작업지시, 점검 요청 | 자기 회사 모델의 설비와 그 기록만. 목록의 `total`도 보이는 것만 센다 |
 | 센서 시계열 | 시각은 보이고 `volt`, `rotate`, `pressure`, `vibration`은 `null`, `masked`에 이름이 들어간다 |
-| 다른 회사 설비를 ID로 직접 조회하거나, 그 설비에 액션을 요청 | 404 `NOT_FOUND` |
+| 다른 회사 설비나 그 기록을 ID로 직접 조회하거나, 그 설비에 액션을 요청 | 404 `NOT_FOUND`. 없는 객체와 같은 응답이다 |
+| 다른 회사 객체에서 링크를 따라가거나 시계열을 조회 | 404 `NOT_FOUND`. 출발 객체가 없는 것과 같다 |
+| 액션 입력이 다른 회사 객체를 가리킴 (`failureId` 등) | 422 `INVALID_INPUT`. 없는 객체와 같은 문구다 (결정 22) |
+| 가린 속성으로 거르거나 정렬 | 422 `INVALID_FILTER` |
 
-정책 조건은 엔진이 SQL에 직접 넣으므로, 링크를 따라가도 제한을 우회할 수 없다.
+정책 조건은 엔진이 SQL에 직접 넣으므로, 링크를 따라가도 제한을 우회할 수 없다. 링크의 도착 객체와 파생 속성 SQL의 `{객체타입}` 자리에도 같은 행 필터가 들어가서, 파생 속성(`status`, `riskLevel` 등)도 보이는 행만으로 계산한다.
+가린 속성의 값은 `null`이지만, 그 속성을 읽는 파생 속성은 원래 값으로 계산한다.
 규칙은 `ontology/policies.yaml`, 대상 테이블과 컬럼은 `ontology/policy_tags.yaml`(OpenMetadata 태그 스냅샷)에 있다 (결정 22).
 
 ## 3. 액션 API
