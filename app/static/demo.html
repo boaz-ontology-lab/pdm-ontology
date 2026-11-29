@@ -406,15 +406,9 @@ function statusClass(code) {
   if (code === 409) return "s409";
   return `s${String(code)[0]}`;
 }
-// created[].type은 객체의 type 속성(WorkOrder의 CORRECTIVE 등)에 덮일 수 있다. 기본키 이름으로 타입을 정한다
-const PK_TYPES = { workOrderId: "WorkOrder", maintId: "Maintenance", inspectionRequestId: "InspectionRequest" };
-function createdType(c) {
-  for (const [pk, type] of Object.entries(PK_TYPES)) if (c[pk] === c.id) return type;
-  return "";
-}
 function actionCard(r) {
   const changes = (r.changes || []).filter((c) => c.field === "status");
-  const created = (r.created || []).map((c) => `${createdType(c)} ${c.id}`.trim());
+  const created = (r.created || []).map((c) => `${c.type} ${c.id}`);
   let h = `<div class="verdict">${r.result ? `<span class="pill ${esc(r.result)}">${esc(r.result)}</span>` : ""}`;
   if (r.reasonCode) h += `<span class="code">${esc(r.reasonCode)}</span>`;
   if (r.message) h += `<span class="msg">${esc(r.message)}</span>`;
