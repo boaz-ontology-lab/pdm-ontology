@@ -386,6 +386,11 @@ def test_vendor_policy_is_on_in_server(sessions):
                       json={"machineId": 17})  # fmt: skip
     assert (other.status_code, other.json()["reasonCode"]) == (404, "NOT_FOUND")
     assert (own.status_code, own.json()["reasonCode"]) == (403, "ROLE_NOT_ALLOWED")
+    # 조회와 액션이 같은 정책 객체를 쓴다. 태그를 바꾼 뒤 둘이 어긋나지 않는다 (#38 리뷰)
+    with sessions() as session:
+        assert session.query.policy is session.action.visibility.policy
+    other_get = client.get("/objects/Machine/88", headers={"X-User-Id": "venA"})
+    assert (other_get.status_code, other_get.json()["reasonCode"]) == (404, "NOT_FOUND")
 
 
 def test_concurrent_requests_use_their_own_connections(sessions, conn):
