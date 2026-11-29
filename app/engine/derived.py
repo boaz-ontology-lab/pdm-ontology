@@ -9,12 +9,14 @@
 
 자리표시자가 아닌 중괄호('[{"rule": ...}]' 같은 JSON)는 그대로 둔다.
 스펙을 읽을 때(spec.build) 한 번 펼쳐 두고, 틀린 이름이나 순환은 그때 SpecError로 알린다.
+조회 정책(#19)이 걸린 실행자의 조회는 source를 주어 다시 펼친다. {객체타입} 자리에 그 객체의
+행 필터를 건 하위 질의가 들어간다 (app/engine/access.py).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 from psycopg import sql
@@ -27,6 +29,14 @@ PLACEHOLDER = re.compile(r"\{([A-Za-z][A-Za-z0-9]*)(?:\.([A-Za-z][A-Za-z0-9]*))?
 ALIAS_DECL = re.compile(r"\{([A-Z][A-Za-z0-9]*)\}\s+([a-z][a-z0-9_]*)")
 NOW = sql.SQL("(SELECT now FROM clock)")
 
+# {객체타입} 자리에 넣을 SQL. 주지 않으면 그 객체의 source 테이블 이름이다
+SourceOf = Callable[["ObjectType"], sql.Composable]
+
+
+def table(obj: ObjectType) -> sql.Identifier:
+    schema, name = obj.source.split(".")
+    return sql.Identifier(schema, name)
+
 
 class DerivedError(Exception):
     pass
@@ -38,8 +48,13 @@ def expand(
     name: str,
     alias: str = ROW_ALIAS,
     _stack: tuple[tuple[str, str], ...] = (),
+    *,
+    source: SourceOf = table,
 ) -> sql.Composed:
-    """obj.name 파생 속성의 sql을 펼친다. alias는 그 객체 행을 가리키는 SQL 별칭이다."""
+    """obj.name 파생 속성의 sql을 펼친다. alias는 그 객체 행을 가리키는 SQL 별칭이다.
+
+    source는 {객체타입} 자리에 넣을 SQL을 고른다. 다른 객체의 파생 속성을 펼칠 때도 같은 것을 쓴다.
+    """
     key = (obj.name, name)
     if key in _stack:
         path = " → ".join(f"{t}.{n}" for t, n in (*_stack, key))
@@ -52,7 +67,7 @@ def expand(
     pos = 0
     for m in PLACEHOLDER.finditer(text):
         parts.append(_text(text[pos : m.start()]))
-        parts.append(_placeholder(objects, obj, alias, aliases, m[1], m[2], stack))
+        parts.append(_placeholder(objects, obj, alias, aliases, m[1], m[2], stack, source))
         pos = m.end()
     parts.append(_text(text[pos:]))
     return sql.Composed(parts)
@@ -66,6 +81,7 @@ def _placeholder(
     head: str,
     tail: str | None,
     stack: tuple[tuple[str, str], ...],
+    source: SourceOf,
 ) -> sql.Composable:
     if tail is not None:
         if head not in aliases:
@@ -75,16 +91,15 @@ def _placeholder(
             raise DerivedError(f"객체 타입 {aliases[head]}이 없습니다")
         if tail not in other.derived:
             raise DerivedError(f"{{{head}.{tail}}}: {other.name}에 파생 속성 {tail}이 없습니다")
-        return _paren(expand(objects, other, tail, head, stack))
+        return _paren(expand(objects, other, tail, head, stack, source=source))
     if head == "now":
         return NOW
     if head in objects:
-        schema, table = objects[head].source.split(".")
-        return sql.Identifier(schema, table)
+        return source(objects[head])
     if head in obj.properties:
         return sql.Identifier(alias, obj.properties[head].column)
     if head in obj.derived:
-        return _paren(expand(objects, obj, head, alias, stack))
+        return _paren(expand(objects, obj, head, alias, stack, source=source))
     raise DerivedError(f"{{{head}}}: {obj.name}에 속성이나 파생 속성 {head}이 없습니다")
 
 
