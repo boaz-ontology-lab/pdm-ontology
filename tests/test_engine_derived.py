@@ -13,8 +13,9 @@ from pathlib import Path
 import pytest
 
 from app.action.expr import ExprError, compile_expr, compile_template
+from app.clock import BASE_TIME
 from app.engine import spec
-from app.engine.engine import BASE_TIME, ObjectRecord, QueryEngine
+from app.engine.engine import ObjectRecord, QueryEngine
 from app.engine.query import QueryError
 from app.engine.resolver import EngineResolver
 

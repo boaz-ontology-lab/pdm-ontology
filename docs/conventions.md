@@ -94,4 +94,4 @@ DB의 snake_case와 온톨로지의 camelCase는 `ontology/objects.yaml`의 `col
 
 - PEP 8을 따르고, 형식은 ruff가 맞춘다. 함수와 변수는 snake_case, 클래스는 PascalCase.
 - 온톨로지 이름(camelCase)은 문자열 값으로만 다루고, 파이썬 변수 이름에 억지로 맞추지 않는다.
-- 현재 시각은 반드시 `clock.now()`로 얻는다. `datetime.now()`를 직접 부르지 않는다.
+- 현재 시각은 반드시 `app.clock.now()`로 얻는다. `datetime.now()`를 직접 부르지 않는다. 엔진에는 `clock=`으로 넘긴다.
