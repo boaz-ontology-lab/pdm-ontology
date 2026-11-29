@@ -1,0 +1,434 @@
+"""조회 API(docs/api.md 2장)를 HTTP로 검사한다. 조회 결과 자체는 test_engine_*.py가 본다.
+
+DB가 필요한 테스트는 conftest.pg가 없으면 건너뛴다. OpenAPI와 api.md를 맞춰 보는 테스트와
+쿼리 문자열 검사는 DB 없이 돈다.
+"""
+
+from __future__ import annotations
+
+import re
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from action_memory_store import NOW, MemoryStore, demo_store
+from fastapi.testclient import TestClient
+
+from app import db
+from app.action.engine import ActionEngine
+from app.action.spec import load_actions
+from app.api.common import Session, fixed_sessions
+from app.engine import spec
+from app.engine.engine import QueryEngine
+from app.engine.query import QueryError
+from app.engine.router import _params
+from app.main import create_app
+
+API_DOC = Path(__file__).resolve().parents[1] / "docs" / "api.md"
+MGR = {"X-User-Id": "mgr1"}
+
+
+@pytest.fixture(scope="module")
+def ontology():
+    return spec.load()
+
+
+def action_engine() -> ActionEngine:
+    return ActionEngine(load_actions(), demo_store(), clock=lambda: NOW)
+
+
+@pytest.fixture(scope="module")
+def client(pg, ontology):
+    """요청마다 autocommit 연결을 하나 열어 세션의 조회 엔진을 만들고, 닫을 때는 커밋 없이 닫는다.
+
+    사용자 확인(current_user)은 세션의 users, 곧 조회 엔진으로 DB의 raw.users를 읽는다.
+    액션 엔진은 DB 저장소가 생기기 전이라 메모리 저장소로 자리만 채운다.
+    pg는 DB가 없으면 건너뛰려고 받는다.
+    """
+    engine = action_engine()
+
+    @contextmanager
+    def db_session():
+        conn = db.connect(autocommit=True)
+        try:
+            query = QueryEngine(ontology, conn)
+            yield Session(action=engine, query=query, users=query)
+        finally:
+            conn.close()
+
+    return TestClient(create_app(db_session))
+
+
+@pytest.fixture
+def offline_client():
+    """세션을 열면 실패하는 앱. DB에 닿기 전에 끝나야 하는 경로(OpenAPI)에 쓴다."""
+
+    @contextmanager
+    def no_session():
+        raise AssertionError("이 테스트는 세션을 열면 안 됩니다")
+        yield
+
+    return TestClient(create_app(no_session))
+
+
+def get(client: TestClient, url: str, user: str | None = "mgr1", **params):
+    headers = {"X-User-Id": user} if user else {}
+    return client.get(url, params=params, headers=headers)
+
+
+def failure(res, status: int, code: str) -> dict:
+    """docs/api.md 1장 실패 응답 모양인지 보고 본문을 돌려준다."""
+    body = res.json()
+    assert res.status_code == status, body
+    assert set(body) == {"result", "stage", "reasonCode", "message", "violations"}
+    assert body["reasonCode"] == code == body["violations"][0]["code"]
+    return body
+
+
+# ---------------------------------------------------------------------------
+# 완료 조건 1: 엔드포인트마다 정상, 404, 422
+
+OK = [
+    ("/object-types", {}),
+    ("/objects/Machine", {"riskLevel": "HIGH"}),
+    ("/objects/Machine/17", {}),
+    ("/objects/Machine/17/links/hasFailures", {"isResolved": "false"}),
+    ("/objects/Machine/17/sensorReadings", {}),
+]
+NOT_FOUND = [
+    "/objects/Alarm",  # 없는 객체 타입
+    "/objects/Alarm/1",
+    "/objects/Machine/999",  # 없는 객체
+    "/objects/Machine/999/links/hasFailures",
+    "/objects/Machine/17/links/hasAlarms",  # 없는 링크
+    "/objects/Machine/999/sensorReadings",
+]
+INVALID = [
+    ("/object-types", {"type": "Machine"}, "INVALID_INPUT"),  # 파라미터를 받지 않는다
+    ("/objects/Machine", {"status": "BROKEN"}, "INVALID_FILTER"),
+    ("/objects/Machine", {"limit": "501"}, "INVALID_INPUT"),
+    ("/objects/Machine/abc", {}, "INVALID_INPUT"),
+    ("/objects/Machine/17", {"explain": "true"}, "INVALID_INPUT"),
+    ("/objects/Machine/17/links/hasFailures", {"comp__gte": "comp1"}, "INVALID_FILTER"),
+    ("/objects/Machine/abc/links/hasFailures", {}, "INVALID_INPUT"),
+    ("/objects/Machine/17/sensorReadings", {"from": "yesterday"}, "INVALID_INPUT"),
+    ("/objects/Machine/abc/sensorReadings", {}, "INVALID_INPUT"),
+    # DB가 받지 못하는 값도 500이 아니라 422다
+    ("/objects/Machine", {"offset": str(2**63)}, "INVALID_INPUT"),
+    ("/objects/Machine/17/links/hasFailures", {"offset": "9" * 20}, "INVALID_INPUT"),
+    ("/objects/FailureEvent", {"comp": "a\x00b"}, "INVALID_FILTER"),
+    ("/objects/ErrorEvent", {"errorType__in": "a\x00,b"}, "INVALID_FILTER"),
+    ("/objects/User/a%00b", {}, "INVALID_INPUT"),
+]
+
+
+@pytest.mark.parametrize(("url", "params"), OK)
+def test_endpoint_ok(client, url, params):
+    res = get(client, url, **params)
+    assert res.status_code == 200, res.json()
+
+
+@pytest.mark.parametrize("url", NOT_FOUND)
+def test_endpoint_not_found(client, url):
+    failure(get(client, url), 404, "NOT_FOUND")
+
+
+@pytest.mark.parametrize(("url", "params", "code"), INVALID)
+def test_endpoint_invalid(client, url, params, code):
+    body = failure(get(client, url, **params), 422, code)
+    assert body["stage"] == "INPUT"
+    assert set(body["violations"][0]["detail"]) == {"field", "problem", "value"}
+
+
+@pytest.mark.parametrize("url", [url for url, _ in OK])
+@pytest.mark.parametrize("user", [None, "ghost"])
+def test_endpoint_needs_user(client, url, user):
+    """X-User-Id가 없거나 없는 사용자면 401. 사용자 확인이 입력 검사보다 먼저다."""
+    body = failure(get(client, url, user, limit="abc"), 401, "UNKNOWN_USER")
+    assert body["stage"] == "AUTH"
+    assert body["violations"][0]["detail"] == {"userId": user}
+
+
+def test_users_come_from_the_session(pg, ontology):
+    """users를 준 세션은 그쪽(DB의 raw.users)에서 사용자를 찾는다.
+
+    액션 저장소는 사용자가 하나도 없는 빈 메모리 저장소라, 그쪽을 보면 401이 된다.
+    """
+    empty = ActionEngine(load_actions(), MemoryStore(), clock=lambda: NOW)
+
+    @contextmanager
+    def db_session():
+        conn = db.connect(autocommit=True)
+        try:
+            query = QueryEngine(ontology, conn)
+            yield Session(action=empty, query=query, users=query)
+        finally:
+            conn.close()
+
+    client = TestClient(create_app(db_session))
+    assert get(client, "/objects/Machine/17", user="venA").status_code == 200
+    failure(get(client, "/objects/Machine/17", user="ghost"), 401, "UNKNOWN_USER")
+
+
+def test_session_without_users_falls_back_to_action_store():
+    """users가 없는 세션(액션 메모리 테스트)은 지금처럼 액션 저장소에서 찾는다."""
+    session = Session(action=action_engine())
+    assert session.user_source() is session.action.store
+    assert session.user_source().get("User", "mgr1") is not None
+
+
+def test_empty_user_header_is_unknown(client):
+    failure(client.get("/objects/Machine", headers={"X-User-Id": ""}), 401, "UNKNOWN_USER")
+
+
+# ---------------------------------------------------------------------------
+# 응답 모양 (docs/api.md 2장)
+
+
+def test_get_object(client):
+    body = get(client, "/objects/Machine/17").json()
+    assert (body["type"], body["id"], body["masked"]) == ("Machine", 17, [])
+    assert body["properties"]["machineId"] == 17
+    assert body["derived"]["status"] == "DOWN"
+
+
+def test_list_objects(client):
+    body = get(client, "/objects/Machine", riskLevel="HIGH", sort="-machineId", limit="2").json()
+    assert (body["type"], body["total"]) == ("Machine", 5)
+    ids = [i["id"] for i in body["items"]]
+    assert len(ids) == 2 and ids == sorted(ids, reverse=True)
+    assert "explain" not in body
+
+
+def test_list_empty(client):
+    body = get(client, "/objects/Machine", machineId="999").json()
+    assert (body["total"], body["items"]) == (0, [])
+
+
+@pytest.mark.parametrize("type_name", ["Machine", "ErrorEvent", "FailureEvent", "Maintenance",
+                                       "Component", "Vendor", "User", "WorkOrder",
+                                       "InspectionRequest"])  # fmt: skip
+def test_every_object_type_is_json(client, type_name):
+    """모든 객체 타입의 저장 값과 파생 값이 JSON으로 나간다."""
+    res = get(client, f"/objects/{type_name}", limit="5")
+    assert res.status_code == 200
+    assert res.json()["type"] == type_name
+
+
+def test_follow_link(client):
+    body = get(client, "/objects/Machine/17/links/hasFailures", isResolved="false").json()
+    assert {k: body[k] for k in ("from", "link", "to", "total")} == {
+        "from": {"type": "Machine", "id": 17},
+        "link": "hasFailures",
+        "to": "FailureEvent",
+        "total": 1,
+    }
+    assert body["items"][0]["id"] == 121  # 데모 2번의 미해결 고장 (결정 14)
+
+
+def test_follow_link_empty(client):
+    body = get(client, "/objects/Machine/17/links/hasWorkOrders").json()
+    assert (body["total"], body["items"]) == (0, [])
+
+
+def test_follow_single_link_is_a_list(client):
+    """객체 하나로 이어지는 링크(N:1)도 링크 API에서는 목록이다."""
+    body = get(client, "/objects/FailureEvent/121/links/failedOn").json()
+    assert [i["id"] for i in body["items"]] == [17]
+
+
+def test_explain_returns_the_sql(client):
+    body = get(client, "/objects/Machine", model__in="model1,model2", explain="true").json()
+    assert body["total"] == 33
+    sql = body["explain"]["sql"]
+    assert sql.startswith("WITH clock(now) AS") and "ANY('{model1,model2}')" in sql
+
+    body = get(client, "/objects/Machine/17/links/hasFailures", explain="true").json()
+    assert "explain" in body
+    body = get(client, "/objects/Machine/17/sensorReadings", explain="true").json()
+    assert '"raw"."telemetry"' in body["explain"]["sql"]
+
+    body = get(client, "/objects/Machine", explain="false").json()
+    assert "explain" not in body
+
+
+def test_object_types(client, ontology):
+    body = get(client, "/object-types").json()
+    assert body["total"] == len(ontology.objects)
+    machine = next(i for i in body["items"] if i["name"] == "Machine")
+    assert machine["primaryKey"] == "machineId"
+    assert {"status", "riskLevel"} <= {d["name"] for d in machine["derived"]}
+    assert "hasFailures" in {link["name"] for link in machine["links"]}
+    (series,) = machine["timeseries"]
+    assert series["name"] == "sensorReadings"
+    assert [f["name"] for f in series["fields"]] == ["volt", "rotate", "pressure", "vibration"]
+    status = next(d for d in machine["derived"] if d["name"] == "status")
+    assert status["values"] == ["DOWN", "MAINTENANCE", "READY", "RUNNING"]
+    # 컬럼 이름과 SQL은 내보내지 않는다
+    assert "column" not in machine["properties"][0] and "sql" not in status
+
+    failure_event = next(i for i in body["items"] if i["name"] == "FailureEvent")
+    resolves = {link["name"]: link for link in failure_event["links"]}["resolvedBy"]
+    assert (resolves["to"], resolves["cardinality"]) == ("Maintenance", "many_to_zero_or_one")
+
+
+# ---------------------------------------------------------------------------
+# 센서 시계열
+
+
+def test_sensor_readings_default_is_last_24_hours(client):
+    body = get(client, "/objects/Machine/17/sensorReadings").json()
+    assert body["from"] == {"type": "Machine", "id": 17}
+    assert body["series"] == "sensorReadings"
+    assert body["range"] == {"from": "2015-12-31T06:00:00", "to": "2016-01-01T06:00:00"}
+    assert body["total"] == len(body["items"]) == 24
+    first, last = body["items"][0], body["items"][-1]
+    assert (first["datetime"], last["datetime"]) == ("2015-12-31T07:00:00", "2016-01-01T06:00:00")
+    assert set(first) == {"datetime", "volt", "rotate", "pressure", "vibration"}
+    assert body["masked"] == []
+
+
+def test_sensor_readings_range_excludes_from_and_includes_to(client):
+    body = get(
+        client,
+        "/objects/Machine/17/sensorReadings",
+        **{"from": "2015-06-01T00:00:00", "to": "2015-06-01T03:00:00"},
+    ).json()
+    times = [i["datetime"] for i in body["items"]]
+    assert times == ["2015-06-01T01:00:00", "2015-06-01T02:00:00", "2015-06-01T03:00:00"]
+
+
+def test_sensor_readings_stop_at_now(client):
+    """to가 기준 시각보다 뒤여도 기준 시각까지만 준다 (결정 7)."""
+    body = get(client, "/objects/Machine/17/sensorReadings", **{"to": "2016-02-01T00:00:00"}).json()
+    assert body["range"]["to"] == "2016-01-01T06:00:00"
+    assert body["items"][-1]["datetime"] == "2016-01-01T06:00:00"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"from": "2016-01-01T06:00:00"},  # 기준 시각과 같거나 뒤
+        {"from": "2015-06-01T03:00:00", "to": "2015-06-01T03:00:00"},
+        {"from": "2015-06-01T00:00:00+09:00"},  # 시간대를 붙임
+        {"start": "2015-06-01T00:00:00"},  # 없는 파라미터
+        {"to": "0001-01-01T00:00:00"},  # 24시간 전이 없다. 500이 아니라 422
+    ],
+)
+def test_sensor_readings_invalid_range(client, params):
+    failure(get(client, "/objects/Machine/17/sensorReadings", **params), 422, "INVALID_INPUT")
+
+
+def test_sensor_readings_is_only_for_machine(client):
+    """시계열 경로는 api.md 2장대로 Machine에만 있다. 다른 타입은 없는 경로다."""
+    failure(get(client, "/objects/FailureEvent/121/sensorReadings"), 404, "NOT_FOUND")
+
+
+# ---------------------------------------------------------------------------
+# 쿼리 문자열 (DB 없이)
+
+
+def test_repeated_parameter_is_rejected():
+    """같은 이름을 두 번 쓰면 마지막 값만 남아 조건 하나가 조용히 빠지므로 422로 막는다."""
+    from starlette.datastructures import QueryParams
+
+    with pytest.raises(QueryError) as e:
+        _params(QueryParams("model=model1&model=model2"))
+    assert e.value.code == "INVALID_INPUT"
+    assert e.value.violations[0]["detail"]["field"] == "model"
+    assert "model__in" in e.value.violations[0]["detail"]["problem"]
+
+
+@pytest.mark.parametrize(
+    ("name", "filters"),
+    [("limit", True), ("sort", True), ("explain", True), ("from", False), ("start", False)],
+)
+def test_repeated_non_filter_parameter_does_not_suggest_in(name, filters):
+    """필터가 아닌 파라미터에 __in을 권하면 그대로 따랐을 때 422가 또 난다. 시계열은 필터가 없다."""
+    from starlette.datastructures import QueryParams
+
+    with pytest.raises(QueryError) as e:
+        _params(QueryParams([(name, "true"), (name, "false")]), filters=filters)
+    problems = [v["detail"]["problem"] for v in e.value.violations if v["detail"]["field"] == name]
+    assert problems and all("__in" not in p for p in problems)
+
+
+@pytest.mark.parametrize("value", ["1", "TRUE", "yes", ""])
+def test_explain_is_true_or_false(value):
+    from starlette.datastructures import QueryParams
+
+    with pytest.raises(QueryError) as e:
+        _params(QueryParams({"explain": value}))
+    assert e.value.violations[0]["detail"] == {
+        "field": "explain",
+        "problem": "explain은 true나 false입니다",
+        "value": value,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 완료 조건 2: /docs(OpenAPI)와 docs/api.md 2장이 맞음
+
+
+def _documented_endpoints() -> set[tuple[str, str]]:
+    """api.md 2장 엔드포인트 표의 (메서드, 경로)."""
+    text = API_DOC.read_text(encoding="utf-8")
+    section = text.split("## 2. 조회 API", 1)[1].split("\n## 3.", 1)[0]
+    table = section.split("### 엔드포인트", 1)[1].split("\n### ", 1)[0]
+    return set(re.findall(r"^\| `(GET|POST) (/[^`]*)` \|", table, flags=re.M))
+
+
+def test_openapi_matches_api_doc(offline_client):
+    doc = offline_client.get("/openapi.json").json()
+    served = {
+        (method.upper(), path)
+        for path, item in doc["paths"].items()
+        for method, op in item.items()
+        if "query" in op.get("tags", [])
+    }
+    assert served == _documented_endpoints()
+    assert len(served) == 5
+
+
+def _query_operations(doc) -> dict[str, dict]:
+    return {
+        path: op
+        for path, item in doc["paths"].items()
+        for op in item.values()
+        if "query" in op.get("tags", [])
+    }
+
+
+def test_openapi_documents_failure_shape(offline_client):
+    """/docs의 401, 404, 422가 FastAPI 기본 {"detail": [...]}이 아니라 api.md 1장 실패 응답이다."""
+    doc = offline_client.get("/openapi.json").json()
+    for path, op in _query_operations(doc).items():
+        responses = op["responses"]
+        assert {"200", "401", "404", "422"} <= set(responses), path
+        for status in ("401", "404", "422"):
+            ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
+            assert ref == "#/components/schemas/FailureBody", (path, status)
+    body = doc["components"]["schemas"]["FailureBody"]
+    assert set(body["required"]) == {"result", "stage", "reasonCode", "message", "violations"}
+
+
+def test_openapi_lists_query_parameters(offline_client):
+    ops = _query_operations(offline_client.get("/openapi.json").json())
+
+    def names(path, where="query"):
+        return {p["name"] for p in ops[path].get("parameters", []) if p["in"] == where}
+
+    assert names("/objects/{type}") == {"sort", "limit", "offset", "explain"}
+    assert names("/objects/{type}/{id}/links/{link}") == {"sort", "limit", "offset", "explain"}
+    assert names("/objects/Machine/{id}/sensorReadings") == {"from", "to", "explain"}
+
+    # 모든 조회 API가 X-User-Id 헤더를 알린다 (docs/api.md 2장)
+    for path in ops:
+        assert names(path, "header") == {"X-User-Id"}, path
+
+
+def test_session_without_query_engine_is_a_setup_error():
+    """액션만 넣은 세션(메모리 테스트)으로 조회 API를 부르면 조용히 넘어가지 않고 실패한다."""
+    client = TestClient(create_app(fixed_sessions(Session(action=action_engine()))))
+    with pytest.raises(RuntimeError, match="Session.query"):
+        get(client, "/objects/Machine")
