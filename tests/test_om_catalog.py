@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 import yaml
-from om_catalog import CATALOG, descriptions
+from om_catalog import CATALOG, descriptions, terms
 
 DB = Path(__file__).resolve().parent.parent / "db"
 
@@ -27,3 +27,11 @@ def test_every_table_has_description_and_owner():
 def test_object_columns_come_from_objects_yaml():
     cols = descriptions()["raw.telemetry"]["columns"]
     assert cols["volt"] == "전압"
+
+
+def test_glossary_term_per_object_on_its_source():
+    got = terms()
+    assert len(got) == 9
+    assert got["Machine"]["table"] == "core.machine"
+    assert {t["table"] for t in got.values()} <= db_tables()
+    assert all(t["description"] for t in got.values())
