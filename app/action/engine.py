@@ -14,15 +14,10 @@ from typing import Any
 
 from app.action.spec import ActionSpec, ActionsSpec, Criterion, InputField, Values
 from app.action.store import AuditRecord, Store, StoreConflict
+from app.messages import COMMON_MESSAGES
+from app.policy.policy import Visibility
 
 ERROR, DENIED, ALLOWED = "ERROR", "DENIED", "ALLOWED"
-
-# actions.yaml 밖에서 쓰는 공통 코드 (docs/api.md 1장)
-COMMON_MESSAGES = {
-    "UNKNOWN_USER": "사용자를 확인할 수 없습니다",
-    "NOT_FOUND": "대상을 찾을 수 없습니다",
-    "INVALID_INPUT": "입력값이 올바르지 않습니다",
-}
 
 
 @dataclass(frozen=True)
@@ -62,10 +57,17 @@ class _Rejected(Exception):
 
 
 class ActionEngine:
-    def __init__(self, spec: ActionsSpec, store: Store, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        spec: ActionsSpec,
+        store: Store,
+        clock: Callable[[], datetime],
+        visibility: Visibility | None = None,
+    ) -> None:
         self.spec = spec
         self.store = store
         self.clock = clock
+        self.visibility = visibility  # 없으면 조회 정책을 적용하지 않는다
 
     def execute(self, action_name: str, user_id: str | None, body: Any) -> ActionResponse:
         call = _Call(action=action_name, user_id=user_id, body=body, at=self.clock())
@@ -104,12 +106,17 @@ class ActionEngine:
         action = self.spec.actions.get(call.action)
         if action is None:
             raise _common(404, ERROR, "INPUT", "NOT_FOUND", {"action": call.action})
-        inputs = self._validate_input(action, call.body)
+        inputs = self._validate_input(action, call.body, user)
 
         call.target_type = action.target
         call.target_id = inputs[action.target_key]
         target = self.store.get(action.target, call.target_id)
-        if target is None:
+        # 볼 수 없는 대상(다른 벤더의 설비)도 없는 대상과 똑같이 404다.
+        # 403으로 거부하면 그 대상이 있다는 사실이 새어 나간다
+        if target is None or (
+            self.visibility is not None
+            and not self.visibility.allows(self.store, user, action.target, target)
+        ):
             detail = {"type": action.target, "id": call.target_id}
             raise _common(404, ERROR, "INPUT", "NOT_FOUND", detail)
 
@@ -127,7 +134,7 @@ class ActionEngine:
         call.actor_role = self.store.attr(user, "role")
         return user
 
-    def _validate_input(self, action: ActionSpec, body: Any) -> dict[str, Any]:
+    def _validate_input(self, action: ActionSpec, body: Any, user: Any) -> dict[str, Any]:
         if not isinstance(body, Mapping):
             raise _invalid([{"field": None, "problem": "요청 본문은 JSON 객체여야 합니다"}])
         problems = [
@@ -139,14 +146,14 @@ class ActionEngine:
         for name, spec in action.input.items():
             value = body.get(name)
             values[name] = value
-            problem = self._input_problem(spec, value)
+            problem = self._input_problem(spec, value, user)
             if problem:
                 problems.append({"field": name, "problem": problem, "value": value})
         if problems:
             raise _invalid(problems)
         return values
 
-    def _input_problem(self, spec: InputField, value: Any) -> str | None:
+    def _input_problem(self, spec: InputField, value: Any, user: Any) -> str | None:
         if value is None:
             return "필수값입니다" if spec.required else None
         if spec.type == "int" and (not isinstance(value, int) or isinstance(value, bool)):
@@ -157,9 +164,20 @@ class ActionEngine:
             return f"{', '.join(spec.values)} 중 하나여야 합니다"
         if spec.max_length is not None and len(value) > spec.max_length:
             return f"{spec.max_length}자 이하여야 합니다"
-        if spec.ref and self.store.get(spec.ref, value) is None:
+        if spec.ref and not self._visible_ref(spec.ref, value, user):
             return f"없는 {spec.ref}입니다"
         return None
+
+    def _visible_ref(self, type_name: str, value: Any, user: Any) -> bool:
+        """입력이 가리키는 객체가 있고 보이는가.
+
+        보이지 않는 객체도 없는 객체와 같은 422다. 대상의 404와 같은 이유로, 응답이 다르면
+        다른 회사 객체가 있다는 사실이 새어 나간다.
+        """
+        obj = self.store.get(type_name, value)
+        if obj is None:
+            return False
+        return self.visibility is None or self.visibility.allows(self.store, user, type_name, obj)
 
     def _check_permission(self, action: ActionSpec, call: _Call) -> None:
         if call.actor_role not in action.allowed_roles:

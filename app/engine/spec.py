@@ -60,6 +60,29 @@ class Derived:
 
 
 @dataclass(frozen=True)
+class SeriesField:
+    name: str
+    column: str
+    type: str
+    description: str
+
+
+@dataclass(frozen=True)
+class Series:
+    """객체로 두지 않는 시계열 속성 (결정 1). 예: Machine.sensorReadings
+
+    key는 {객체 속성: 시계열 source의 컬럼}이다. 그 객체의 행만 고를 때 쓴다.
+    """
+
+    name: str
+    description: str
+    source: str
+    key: Mapping[str, str]
+    time_column: str
+    fields: Mapping[str, SeriesField]
+
+
+@dataclass(frozen=True)
 class Write:
     table: str
     fields: tuple[str, ...]
@@ -74,7 +97,7 @@ class ObjectType:
     properties: Mapping[str, Property]
     derived: Mapping[str, Derived] = field(default_factory=dict)
     write: Write | None = None
-    timeseries: Mapping[str, Any] = field(default_factory=dict)
+    timeseries: Mapping[str, Series] = field(default_factory=dict)
 
     @property
     def key(self) -> Property:
@@ -229,7 +252,52 @@ def _object(name: str, spec: Mapping[str, Any], problems: list[str]) -> ObjectTy
         properties=properties,
         derived=derived,
         write=write,
-        timeseries=spec.get("timeseries") or {},
+        timeseries={
+            n: _series(name, n, t or {}, properties, problems)
+            for n, t in (spec.get("timeseries") or {}).items()
+        },
+    )
+
+
+def _series(
+    obj: str,
+    name: str,
+    spec: Mapping[str, Any],
+    properties: Mapping[str, Property],
+    problems: list[str],
+) -> Series:
+    where = f"{obj}.{name}"
+    source = spec.get("source", "")
+    if not SOURCE.match(str(source)):
+        problems.append(f"{where}: 시계열 source '{source}'가 schema.table 모양이 아닙니다")
+    key = dict(spec.get("key") or {})
+    if not key:
+        problems.append(f"{where}: 시계열 key가 비어 있습니다")
+    for prop in key:
+        if prop not in properties:
+            problems.append(f"{where}: key의 {prop}가 {obj}의 속성이 아닙니다")
+    time = spec.get("time") or {}
+    if not time.get("column") or time.get("type") != "datetime":
+        problems.append(f"{where}: time은 datetime 컬럼이어야 합니다")
+    fields: dict[str, SeriesField] = {}
+    for n, f in (spec.get("fields") or {}).items():
+        if f.get("type") not in TYPES or not f.get("column"):
+            problems.append(f"{where}.{n}: type이나 column이 틀렸습니다")
+        fields[n] = SeriesField(
+            name=n,
+            column=f.get("column", ""),
+            type=f.get("type", ""),
+            description=f.get("description", ""),
+        )
+    if not fields:
+        problems.append(f"{where}: 시계열 fields가 비어 있습니다")
+    return Series(
+        name=name,
+        description=spec.get("description", ""),
+        source=source,
+        key=key,
+        time_column=time.get("column", ""),
+        fields=fields,
     )
 
 

@@ -246,3 +246,79 @@ def test_select_list_puts_scope_before_filters(ontology):
     assert ' WHERE x = %s AND "t"."comp" = %s ORDER BY' in st.sql.as_string(None)
     assert st.params == ("scope", "comp2", 50, 0)
     assert q.select_list(failures, q.ALL).params[-2:] == (None, 0)  # LIMIT NULL은 전부다
+
+
+def test_offset_over_bigint_is_an_input_error(machine):
+    """Postgres OFFSET은 bigint다. 넘는 값을 그대로 보내면 DB 오류(500)가 난다."""
+    assert q.parse_list_query(machine, {"offset": str(2**63 - 1)}).offset == 2**63 - 1
+    e = _error(machine, {"offset": str(2**63)})
+    assert (e.code, e.violations[0]["detail"]["field"]) == ("INVALID_INPUT", "offset")
+
+
+@pytest.mark.parametrize("params", [{"model": "a\x00b"}, {"model__in": "model1,a\x00"}])
+def test_nul_in_a_value_is_a_filter_error(machine, params):
+    """Postgres text는 NUL 문자를 받지 않는다. 그대로 보내면 DB 오류(500)가 난다."""
+    e = _error(machine, params)
+    assert e.code == "INVALID_FILTER"
+    assert "NUL" in e.violations[0]["detail"]["problem"]
+
+
+# ---------------------------------------------------------------------------
+# 시계열 범위 (GET /objects/Machine/{id}/sensorReadings)
+
+NOW = datetime(2016, 1, 1, 6, 0)
+
+
+def _range_error(params) -> QueryError:
+    with pytest.raises(QueryError) as e:
+        q.parse_series_range(params, NOW)
+    return e.value
+
+
+def test_series_range_defaults_to_the_last_24_hours():
+    assert q.parse_series_range({}, NOW) == (datetime(2015, 12, 31, 6, 0), NOW)
+    to = {"to": "2015-06-01T12:00:00"}
+    assert q.parse_series_range(to, NOW) == (datetime(2015, 5, 31, 12), datetime(2015, 6, 1, 12))
+
+
+def test_series_range_stops_at_now():
+    start, end = q.parse_series_range({"from": "2015-12-01T00:00:00", "to": "2017-01-01"}, NOW)
+    assert (start, end) == (datetime(2015, 12, 1), NOW)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"from": "2016-01-01T06:00:00"},  # 기준 시각과 같으면 빈 범위
+        {"from": "2015-06-02T00:00:00", "to": "2015-06-01T00:00:00"},
+        {"from": "2015-06-01T00:00:00", "to": "2015-06-01T00:00:00"},
+        {"to": "0001-01-01T00:00:00"},  # 24시간 전이 datetime 범위를 벗어난다
+    ],
+)
+def test_series_range_must_not_be_empty(params):
+    e = _range_error(params)
+    assert e.code == "INVALID_INPUT"
+    assert e.violations[0]["detail"]["field"] == "from"
+
+
+def test_series_range_collects_all_problems():
+    e = _range_error({"from": "x", "to": "2015-06-01T00:00:00Z", "limit": "3"})
+    assert [v["detail"]["field"] for v in e.violations] == ["limit", "from", "to"]
+    assert {v["code"] for v in e.violations} == {"INVALID_INPUT"}
+    assert e.violations[1]["detail"]["value"] == "x"
+
+
+def test_series_range_ignores_explain():
+    assert q.parse_series_range({"explain": "true"}, NOW)[1] == NOW
+
+
+def test_select_series(machine):
+    series = machine.timeseries["sensorReadings"]
+    st = q.select_series(series, {"machineId": 17}, datetime(2015, 12, 31, 6), NOW)
+    assert st.sql.as_string() == (
+        'SELECT "s"."datetime" AS "datetime", "s"."volt" AS "volt", "s"."rotate" AS "rotate", '
+        '"s"."pressure" AS "pressure", "s"."vibration" AS "vibration" '
+        'FROM "raw"."telemetry" "s" WHERE "s"."machine_id" = %s '
+        'AND "s"."datetime" > %s AND "s"."datetime" <= %s ORDER BY "s"."datetime"'
+    )
+    assert st.params == (17, datetime(2015, 12, 31, 6), NOW)
