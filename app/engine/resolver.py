@@ -1,6 +1,7 @@
 """식 평가기(app/action/expr.py)의 Resolver를 조회 엔진으로 구현한다.
 
-평가기가 다루는 객체는 ObjectRecord다. 객체를 찾거나 링크를 따라갈 때마다 DB에 묻는다.
+평가기가 다루는 객체는 ObjectRecord다. 객체를 찾거나, 링크를 따라가거나,
+파생 속성을 읽을 때마다 DB에 묻는다.
 조회 엔진의 QueryError는 식 평가 오류이므로 ExprError로 바꿔 올린다.
 """
 
@@ -37,12 +38,12 @@ class EngineResolver:
             raise ExprError(f"{type(obj).__name__} 값에는 속성 '{name}'이 없습니다")
         if name in obj.properties:
             return obj.properties[name]
-        if name in obj.derived:
-            return obj.derived[name]
-        obj_type = self.engine.object_type(obj.type)
-        if name in obj_type.derived:
-            # #17에서 파생 속성을 SQL로 계산하면 여기서 돌려준다
-            raise ExprError(f"{obj.type}.{name}은 파생 속성이라 아직 계산하지 않습니다")
+        if name in self.engine.object_type(obj.type).derived:
+            # obj.derived는 읽은 시점의 값이다. effect 뒤에도 새 값이 보이게 매번 계산한다
+            try:
+                return self.engine.derived_value(obj, name)
+            except QueryError as e:
+                raise ExprError(e.message) from None
         if self.engine.ontology.link(obj.type, name) is not None:
             try:
                 return self.engine.follow(obj, name)
