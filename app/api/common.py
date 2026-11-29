@@ -13,18 +13,21 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Protocol
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from app.messages import COMMON_MESSAGES
 
 if TYPE_CHECKING:
     from app.action.engine import ActionEngine
+    from app.engine.engine import QueryEngine
 
 USER_HEADER = "X-User-Id"
+USER_HEADER_DOC = "필수. 실행자 사용자 ID(mgr1, venA 등). 없으면 401"
 
 
 # ---- 실패 응답 ---------------------------------------------------------------
@@ -91,14 +94,62 @@ async def body_error_handler(request: Request, exc: BodyError) -> Response:
     return JSONResponse(exc.to_body(), status_code=exc.status)
 
 
+class Violation(BaseModel):
+    code: str
+    detail: dict[str, Any]
+
+
+class FailureBody(BaseModel):
+    """실패 응답 모양. OpenAPI(/docs)에 알리는 용도이고, 응답 자체는 failure_body()가 만든다."""
+
+    result: str
+    stage: str
+    reasonCode: str
+    message: str
+    violations: list[Violation]
+    actionId: int | None = None  # 액션 요청일 때만 있다
+
+
+# 라우터의 responses에 넣으면 /docs가 FastAPI 기본 422({"detail": [...]}) 대신 이 모양을 알린다
+FAILURE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    401: {"model": FailureBody, "description": "사용자 확인 실패 (UNKNOWN_USER)"},
+    404: {"model": FailureBody, "description": "대상 없음 (NOT_FOUND)"},
+    422: {"model": FailureBody, "description": "입력 오류 (INVALID_INPUT, INVALID_FILTER)"},
+}
+
+
 # ---- 요청 세션 ---------------------------------------------------------------
+
+
+class Users(Protocol):
+    """current_user가 사용자를 찾는 곳. 액션 저장소와 조회 엔진 모두 이 모양이다.
+
+    돌려주는 사용자 객체는 같은 세션의 action.store.attr(user, "role")로 읽을 수 있어야 한다.
+    역할과 vendorId를 읽는 쪽(정책, /audit)이 그 방법에 기댄다. 그래서 운영 세션에서는 users와
+    action.store가 같은 종류의 객체를 돌려준다. 조회 API 테스트처럼 둘을 섞은 세션은
+    사용자 객체를 그 자리에서 쓰지 않는 경우에만 쓴다.
+    """
+
+    def get(self, type_name: str, object_id: Any) -> Any: ...
 
 
 @dataclass
 class Session:
-    """요청 하나가 쓰는 엔진 묶음. 조회 엔진(query)은 #18에서 B가 더한다."""
+    """요청 하나가 쓰는 엔진 묶음.
+
+    - query가 없으면(액션만 보는 메모리 테스트) 조회 API는 쓸 수 없다.
+    - users가 없으면 current_user는 액션 저장소(action.store)에서 사용자를 찾는다.
+    - 조회 엔진은 autocommit 연결에 열린 트랜잭션이 없으면 목록 조회(total과 items)를 읽기 전용
+      REPEATABLE READ 트랜잭션 하나로 읽는다. 이미 트랜잭션 안(액션의 store.transaction())이면
+      그 트랜잭션을 그대로 쓴다.
+    """
 
     action: ActionEngine
+    query: QueryEngine | None = None
+    users: Users | None = None
+
+    def user_source(self) -> Users:
+        return self.users if self.users is not None else self.action.store
 
 
 # 부를 때마다 세션 하나를 열고 닫는 context manager를 돌려준다. 만드는 쪽의 약속:
@@ -141,14 +192,18 @@ def user_id(request: Request) -> str | None:
     return request.headers.get(USER_HEADER) or None
 
 
-def current_user(request: Request, session: SessionDep) -> Any:
+def current_user(
+    session: SessionDep,
+    x_user_id: Annotated[str | None, Header(alias=USER_HEADER, description=USER_HEADER_DOC)] = None,
+) -> Any:
     """헤더의 사용자 객체. 없으면 401. 역할과 vendorId는 이 객체에서 읽는다.
 
+    헤더를 매개변수로 받아 /docs에 나오게 한다. str | None이라 FastAPI 검증(422)은 생기지 않는다.
     액션 실행(POST /actions)은 401도 감사 로그에 남겨야 해서 엔진이 직접 확인한다.
     응답 모양은 같다.
     """
-    uid = user_id(request)
-    user = session.action.store.get("User", uid) if uid else None
+    uid = x_user_id or None
+    user = session.user_source().get("User", uid) if uid else None
     if user is None:
         raise ApiError(401, "ERROR", "AUTH", "UNKNOWN_USER", [
             {"code": "UNKNOWN_USER", "detail": {"userId": uid}}
