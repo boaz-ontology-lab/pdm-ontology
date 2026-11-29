@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import psycopg
 import pytest
 
+from app import db
 from app.engine import spec
 from app.engine.engine import QueryEngine
 from app.engine.query import QueryError
@@ -163,3 +165,66 @@ def test_require(engine):
     with pytest.raises(QueryError) as e:
         engine.require("Machine", 999)
     assert e.value.status == 404
+
+
+class _RecordingEngine(QueryEngine):
+    """문장마다 그 순간의 격리 수준과 읽기 전용 여부를 적어 둔다."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.seen: list[tuple[str, str]] = []
+
+    def _fetch(self, statement):
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT current_setting('transaction_isolation'), "
+                        "current_setting('transaction_read_only')")  # fmt: skip
+            self.seen.append(cur.fetchone())
+        return super()._fetch(statement)
+
+
+@pytest.fixture
+def autocommit_conn(pg):
+    conn = db.connect(autocommit=True)
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda e: e.list("Machine", {"status": "DOWN"}),
+        lambda e: e.links("Machine", 17, "hasFailures"),
+        lambda e: e.series("Machine", 17, "sensorReadings"),
+    ],
+)
+def test_autocommit_reads_one_snapshot(autocommit_conn, call):
+    """autocommit 연결이면 total을 세는 문장과 items를 고르는 문장을 한 스냅샷에서 읽는다.
+
+    문장마다 따로 커밋하면 그 사이에 커밋된 작업지시가 한쪽에만 보여 total과 items가 어긋난다.
+    """
+    engine = _RecordingEngine(spec.load(), autocommit_conn)
+    call(engine)
+    assert len(engine.seen) >= 2
+    assert set(engine.seen) == {("repeatable read", "on")}
+    assert autocommit_conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+
+
+def test_inside_an_open_transaction_uses_it(pg):
+    """autocommit이 아닌 연결(테스트)이면 그 트랜잭션을 그대로 쓴다."""
+    engine = QueryEngine(spec.load(), pg)
+    assert engine.list("Machine", {"limit": "1"}).total == 100
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+def test_inside_a_transaction_on_autocommit_uses_it(autocommit_conn, read_first):
+    """autocommit 연결에서 연 트랜잭션(액션의 store.transaction()) 안이면 새 트랜잭션을 열지 않는다.
+
+    이때도 autocommit은 True라서 연결 모드만 보면 SET TRANSACTION이 바깥 트랜잭션 안에서 실패한다.
+    """
+    engine = QueryEngine(spec.load(), autocommit_conn)
+    with autocommit_conn.transaction(force_rollback=True):
+        if read_first:
+            engine.get("Machine", 17)
+        assert engine.list("Machine", {"limit": "1"}).total == 100
+        assert engine.links("Machine", 17, "hasFailures").total >= 1
+        assert engine.series("Machine", 17, "sensorReadings").items

@@ -9,12 +9,14 @@ DB에서 읽는다.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from app.engine import query as q
@@ -167,9 +169,10 @@ class QueryEngine:
         if not isinstance(params, ListQuery):
             params = q.parse_list_query(obj, params or {})
         now = self.clock()
-        total = self._fetch(q.with_clock(q.count_list(obj, params), now))[0]["count"]
-        statement = q.with_clock(q.select_list(obj, params), now)
-        items = tuple(self._record(obj, r) for r in self._fetch(statement))
+        with self._snapshot():
+            total = self._fetch(q.with_clock(q.count_list(obj, params), now))[0]["count"]
+            statement = q.with_clock(q.select_list(obj, params), now)
+            items = tuple(self._record(obj, r) for r in self._fetch(statement))
         return Page(type=type_name, total=total, items=items, statement=statement)
 
     def link(self, type_name: str, link_name: str) -> Link:
@@ -207,13 +210,14 @@ class QueryEngine:
         link = self.link(type_name, link_name)
         to = self.object_type(link.to_type)
         now = self.clock()
-        source = self.require(type_name, object_id)
-        if not isinstance(params, ListQuery):
-            params = q.parse_list_query(to, params or {})
-        scope = self._link_scope(source, link)
-        total = self._fetch(q.with_clock(q.count_list(to, params, scope), now))[0]["count"]
-        statement = q.with_clock(q.select_list(to, params, scope), now)
-        items = tuple(self._record(to, r) for r in self._fetch(statement))
+        with self._snapshot():
+            source = self.require(type_name, object_id)
+            if not isinstance(params, ListQuery):
+                params = q.parse_list_query(to, params or {})
+            scope = self._link_scope(source, link)
+            total = self._fetch(q.with_clock(q.count_list(to, params, scope), now))[0]["count"]
+            statement = q.with_clock(q.select_list(to, params, scope), now)
+            items = tuple(self._record(to, r) for r in self._fetch(statement))
         return LinkPage(source=source, link=link, total=total, items=items, statement=statement)
 
     def series(
@@ -227,10 +231,11 @@ class QueryEngine:
         series = self.object_type(type_name).timeseries.get(series_name)
         if series is None:
             raise QueryError("NOT_FOUND", f"{type_name}에 시계열 {series_name}이 없습니다")
-        source = self.require(type_name, object_id)
-        start, end = q.parse_series_range(params or {}, self.clock())
-        statement = q.select_series(series, source.properties, start, end)
-        items = tuple(self._fetch(statement))
+        with self._snapshot():
+            source = self.require(type_name, object_id)
+            start, end = q.parse_series_range(params or {}, self.clock())
+            statement = q.select_series(series, source.properties, start, end)
+            items = tuple(self._fetch(statement))
         return SeriesPage(
             source=source, series=series, start=start, end=end, items=items, statement=statement
         )
@@ -249,6 +254,24 @@ class QueryEngine:
         )
         ends = {"from": self.object_type(original_from), "to": self.object_type(original_to)}
         return q.link_scope(link, ends, source.properties)
+
+    @contextmanager
+    def _snapshot(self) -> Iterator[None]:
+        """여러 문장(대상 객체, total, items)을 한 스냅샷에서 읽는다.
+
+        autocommit 연결(API 세션)이고 열린 트랜잭션이 없으면 읽기 전용 REPEATABLE READ 트랜잭션을
+        열고 닫는다. 문장마다 커밋하면 그 사이에 다른 요청이 커밋한 행이 한 문장에만 보여 total과
+        items가 어긋난다. 이미 트랜잭션 안이면(액션의 store.transaction(), autocommit이 아닌 테스트
+        연결) 그 트랜잭션을 그대로 쓴다. autocommit 연결은 트랜잭션 안에서도 autocommit이 True라
+        연결 모드만으로는 가릴 수 없다.
+        """
+        idle = self.conn.info.transaction_status == TransactionStatus.IDLE
+        if not (self.conn.autocommit and idle):
+            yield
+            return
+        with self.conn.transaction():
+            self.conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield
 
     def render(self, statement: Statement) -> str:
         """파라미터를 채운 SQL 문자열.
