@@ -26,7 +26,7 @@ from app.action.router import router as action_router
 from app.action.spec import load_actions
 from app.api.common import Session, SessionFactory, body_error_handler, install_error_handlers
 from app.engine import spec as ontology_spec
-from app.engine.engine import QueryEngine, fixed_clock
+from app.engine.engine import QueryEngine
 from app.engine.query import QueryError
 from app.engine.router import router as query_router
 from app.policy.policy import load_visibility
@@ -47,13 +47,15 @@ def create_app(sessions: SessionFactory) -> FastAPI:
 
 def db_sessions(
     connect: Callable[[], psycopg.Connection] = db_store.connect,
-    clock: Callable[[], datetime] = fixed_clock,
+    clock: Callable[[], datetime] | None = None,
 ) -> SessionFactory:
     """요청마다 DB 연결 하나를 열어 조회 엔진, DB 저장소, 액션 엔진을 만들고 응답 뒤 닫는다.
 
     스펙과 정책 파일은 서버를 띄울 때 한 번 읽는다. 틀린 정책은 여기서 PolicyError로 멈춘다.
     조회 엔진, 액션 엔진, 사용자 조회(users)는 같은 연결과 같은 시계를 쓴다 (#27에서 맞춘 것).
+    clock을 주지 않으면 조회 엔진의 기본 시계(결정 7의 기준 시각, #28의 가상 시계)를 같이 쓴다.
     """
+    engine_kwargs = {} if clock is None else {"clock": clock}
     ontology = ontology_spec.load()
     actions = load_actions()
     visibility = load_visibility()
@@ -63,8 +65,8 @@ def db_sessions(
         # SessionFactory의 약속 (app/api/common.py): autocommit 연결, 닫을 때 커밋하지 않고 닫기만
         conn = connect()
         try:
-            query = QueryEngine(ontology, conn, clock=clock)
-            action = ActionEngine(actions, DbStore(query), clock=clock, visibility=visibility)
+            query = QueryEngine(ontology, conn, **engine_kwargs)
+            action = ActionEngine(actions, DbStore(query), clock=query.clock, visibility=visibility)
             yield Session(action=action, query=query, users=query)
         finally:
             conn.close()
