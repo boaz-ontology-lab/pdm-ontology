@@ -21,6 +21,7 @@ from app.engine.spec import Derived, Link, ObjectType, Property, Side
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
+MAX_OFFSET = 2**63 - 1  # Postgres OFFSET은 bigint다. 넘으면 DB 오류(500)가 난다
 RESERVED = frozenset({"sort", "limit", "offset", "explain"})  # 필터가 아닌 쿼리 파라미터
 ORDERED_TYPES = frozenset({"int", "float", "datetime"})  # __gte, __lte를 쓸 수 있는 타입
 OPERATORS = {"eq": "=", "gte": ">=", "lte": "<="}  # in은 = ANY(%s)로 따로 만든다
@@ -120,7 +121,7 @@ def parse_list_query(obj: ObjectType, params: Mapping[str, str]) -> ListQuery:
         violations.append(_violation("sort", params.get("sort"), e))
         sort = ()
     page = {}
-    bounds = (("limit", DEFAULT_LIMIT, 1, MAX_LIMIT), ("offset", 0, 0, None))
+    bounds = (("limit", DEFAULT_LIMIT, 1, MAX_LIMIT), ("offset", 0, 0, MAX_OFFSET))
     for name, default, low, high in bounds:
         try:
             page[name] = _int_param(params, name, default, low, high)
@@ -178,6 +179,8 @@ def _filterable(obj: ObjectType, name: str) -> Property | Derived:
 
 def coerce(prop: Property | Derived, raw: str) -> Any:
     """문자열 값을 속성 타입으로 바꾼다. 바꿀 수 없으면 INVALID_FILTER."""
+    if "\x00" in raw:  # Postgres text는 NUL 문자를 받지 않는다. 그대로 보내면 DB 오류(500)다
+        raise QueryError("INVALID_FILTER", f"{prop.name}의 값에 NUL 문자가 있습니다")
     try:
         if prop.type == "int":
             return int(raw)

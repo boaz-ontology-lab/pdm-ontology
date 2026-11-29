@@ -102,11 +102,15 @@ class QueryEngine:
         """primary key로 객체 하나를 찾는다. 없으면 None. 경로에서 온 문자열 id도 받는다."""
         obj = self.object_type(type_name)
         key = obj.key
-        if isinstance(object_id, str) and key.type != "string":
+        if isinstance(object_id, str) and (key.type != "string" or "\x00" in object_id):
             try:
                 object_id = q.coerce(key, object_id)
             except QueryError:
-                message = f"{type_name}의 id는 {key.type}입니다 ('{object_id}')"
+                message = (
+                    f"{type_name}의 id에 NUL 문자가 있습니다"
+                    if "\x00" in object_id
+                    else f"{type_name}의 id는 {key.type}입니다 ('{object_id}')"
+                )
                 detail = {"field": "id", "problem": message, "value": object_id}
                 raise QueryError(
                     "INVALID_INPUT", message, [{"code": "INVALID_INPUT", "detail": detail}]

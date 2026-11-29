@@ -134,3 +134,10 @@ def test_render_for_explain(engine):
     page = engine.list("Machine", {"model__in": "model1,model2", "limit": "3"})
     text = engine.render(page.statement)
     assert "ANY('{model1,model2}')" in text and text.endswith("LIMIT 3 OFFSET 0")
+
+
+def test_nul_in_a_string_id_is_an_input_error(engine):
+    with pytest.raises(QueryError) as e:
+        engine.get("User", "a\x00b")
+    assert e.value.code == "INVALID_INPUT"
+    assert e.value.violations[0]["detail"]["problem"] == "User의 id에 NUL 문자가 있습니다"

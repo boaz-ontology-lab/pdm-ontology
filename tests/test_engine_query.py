@@ -246,3 +246,18 @@ def test_select_list_puts_scope_before_filters(ontology):
     assert ' WHERE x = %s AND "t"."comp" = %s ORDER BY' in st.sql.as_string(None)
     assert st.params == ("scope", "comp2", 50, 0)
     assert q.select_list(failures, q.ALL).params[-2:] == (None, 0)  # LIMIT NULL은 전부다
+
+
+def test_offset_over_bigint_is_an_input_error(machine):
+    """Postgres OFFSET은 bigint다. 넘는 값을 그대로 보내면 DB 오류(500)가 난다."""
+    assert q.parse_list_query(machine, {"offset": str(2**63 - 1)}).offset == 2**63 - 1
+    e = _error(machine, {"offset": str(2**63)})
+    assert (e.code, e.violations[0]["detail"]["field"]) == ("INVALID_INPUT", "offset")
+
+
+@pytest.mark.parametrize("params", [{"model": "a\x00b"}, {"model__in": "model1,a\x00"}])
+def test_nul_in_a_value_is_a_filter_error(machine, params):
+    """Postgres text는 NUL 문자를 받지 않는다. 그대로 보내면 DB 오류(500)가 난다."""
+    e = _error(machine, params)
+    assert e.code == "INVALID_FILTER"
+    assert "NUL" in e.violations[0]["detail"]["problem"]
