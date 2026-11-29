@@ -33,6 +33,7 @@ serve:        ## API 서버 실행 (http://localhost:8000/docs). make up-db와 �
 
 om-ingest:    ## OpenMetadata에 pdm DB 수집 (make up과 data/load.py 다음에)
 	uv run python scripts/om_ingest.py
+	uv run python scripts/om_catalog.py
 
 om-tags:      ## OpenMetadata의 PdmPolicy 태그를 ontology/policy_tags.yaml로 받기
 	uv run python scripts/sync_policy_tags.py
