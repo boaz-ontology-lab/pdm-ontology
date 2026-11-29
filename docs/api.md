@@ -272,7 +272,7 @@ Content-Type: application/json
 
 | 키 | 뜻 |
 |---|---|
-| `created` | 새로 만든 객체. `type`, `id`와 저장 속성 전부 |
+| `created` | 새로 만든 객체. 조회 API의 객체 표현처럼 `type`, `id`, `properties`(저장 속성 전부)다. 파생 속성(`derived`)은 없다 |
 | `changes` | 바뀐 값마다 before와 after. 파생 속성(`status`)은 액션 전후에 조회한 값이다 |
 | `remaining` | 이 설비에 아직 남은 일. 관리자가 다음에 할 일을 응답만 보고 알 수 있게 한다 |
 
@@ -319,7 +319,7 @@ Content-Type: application/json
   "actionId": 102, "action": "createWorkOrder", "result": "ALLOWED", "at": "2016-01-01T06:00:00",
   "actor": {"userId": "mgr1", "role": "MANAGER"},
   "target": {"type": "Machine", "id": 17},
-  "created": [{"type": "WorkOrder", "id": 1, "status": "OPEN", "comp": "comp2", "assigneeId": "mech1", "failureId": 121}],
+  "created": [{"type": "WorkOrder", "id": 1, "properties": {"workOrderId": 1, "machineId": 17, "comp": "comp2", "type": "CORRECTIVE", "status": "OPEN", "assigneeId": "mech1", "failureId": 121, "...": "..."}}],
   "changes": [{"type": "Machine", "id": 17, "field": "status", "before": "DOWN", "after": "MAINTENANCE"}],
   "remaining": {"uncoveredFailures": []}
 }
@@ -338,7 +338,7 @@ Content-Type: application/json
   "actionId": 103, "action": "completeReplacement", "result": "ALLOWED", "at": "2016-01-01T06:00:00",
   "actor": {"userId": "mech1", "role": "MECHANIC"},
   "target": {"type": "WorkOrder", "id": 1},
-  "created": [{"type": "Maintenance", "id": 3287, "datetime": "2016-01-01T06:00:00", "machineId": 17, "comp": "comp2", "source": "ACTION", "workOrderId": 1}],
+  "created": [{"type": "Maintenance", "id": 3287, "properties": {"maintId": 3287, "datetime": "2016-01-01T06:00:00", "machineId": 17, "comp": "comp2", "source": "ACTION", "workOrderId": 1}}],
   "changes": [
     {"type": "WorkOrder", "id": 1, "field": "status", "before": "OPEN", "after": "DONE"},
     {"type": "WorkOrder", "id": 1, "field": "completedAt", "before": null, "after": "2016-01-01T06:00:00"},

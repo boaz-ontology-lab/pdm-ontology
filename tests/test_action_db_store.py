@@ -238,7 +238,8 @@ def test_demo_2_writes_rows(engine, store, conn):
     assert status_of(store, 17) == "MAINTENANCE"
     res = run(engine, "completeReplacement", "mech1", workOrderId=1)
     maint = res.body["created"][0]
-    assert (maint["id"], maint["source"]) == (3287, "ACTION")  # core.maintenance 뷰가 붙인 값
+    # source는 core.maintenance 뷰가 붙인 값
+    assert (maint["id"], maint["properties"]["source"]) == (3287, "ACTION")
     row = conn.execute(
         "SELECT status, completed_at FROM ops.work_orders WHERE work_order_id = 1"
     ).fetchone()
@@ -372,7 +373,8 @@ def test_api_with_db_sessions(sessions):
     res = client.post("/actions/requestInspection", headers={"X-User-Id": "fw1"},
                       json={"machineId": 49, "reason": "소음"})  # fmt: skip
     assert res.status_code == 201
-    assert res.json()["created"][0]["evidence"] == {"errorCount7d": 3, "riskLevel": "HIGH"}
+    evidence = res.json()["created"][0]["properties"]["evidence"]
+    assert evidence == {"errorCount7d": 3, "riskLevel": "HIGH"}
     res = client.get("/audit", params={"targetId": 49}, headers={"X-User-Id": "mgr1"})
     assert [i["actionId"] for i in res.json()["items"]] == [1]
 
