@@ -140,8 +140,8 @@
     <h3>감사 로그</h3>
     <div id="audit"></div>
     <h3>처음부터 다시 하려면</h3>
-    <div class="reset">ops를 비우는 명령. 비운 뒤 페이지를 새로고침한다.
-      <pre>docker exec pdm_postgres psql -U pdm -d pdm -c "TRUNCATE ops.audit_log, ops.maintenance_log, ops.work_orders, ops.inspection_requests, ops.machine_state RESTART IDENTITY"</pre>
+    <div class="reset">저장소 폴더에서 실행하면 ops를 비운다. 서버는 띄워 둔 채로 되고, 비운 뒤 페이지를 새로고침한다.
+      <pre>make reset</pre>
     </div>
   </aside>
 </div>
