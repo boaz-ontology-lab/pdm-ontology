@@ -30,6 +30,13 @@ def main() -> None:
         if answer.strip().lower() != "y":
             sys.exit("취소했습니다")
     with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('ops.audit_log') IS NOT NULL")
+        if not cur.fetchone()[0]:
+            sys.exit(
+                "ops 테이블이 없습니다. 적재하지 않았거나 예전 스키마로 적재한 DB입니다.\n"
+                "`uv run python data/load.py`로 다시 적재하세요.\n"
+                "적재하면 ops도 빈 상태로 만들어져서 이 스크립트를 돌릴 필요가 없습니다."
+            )
         counts = {}
         for table in TABLES:
             cur.execute(f"SELECT count(*) FROM {table}")

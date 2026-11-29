@@ -118,13 +118,18 @@ def main() -> None:
     print(f"  {sql[:600]}{' ...' if len(sql) > 600 else ''}")
     note(f"엔진이 만든 SQL 길이 {len(sql):,}자. 사람이 쓰는 것은 위의 요청 한 줄이다")
 
-    scene("⑤ 같은 질문을 벤더 A(venA)가 하면: 자기 회사 설비만 남는다 (정책은 엔진이 SQL에 넣는다)")
-    request("GET", f"/objects/Machine?{query}", "venA")
-    ven = get("/objects/Machine", "venA", **API_PARAMS, explain="true")
-    ven_ids = [m["id"] for m in ven["items"] if over_90(m)]
-    rule = ven["explain"]["policy"].get("rowFilter", [{}])[0].get("rule")
-    print(f"  venA가 보는 설비: {BOLD}{ven_ids}{RESET}  (적용된 정책: {rule})")
-    check(set(ven_ids) <= set(api_ids), "venA의 답은 관리자 답의 부분집합이다")
+    scene("⑤ 같은 질문을 벤더가 하면: 자기 회사 설비만 남는다 (정책은 엔진이 SQL에 넣는다)")
+    vendor_ids = {}
+    for user in ("venA", "venB"):
+        request("GET", f"/objects/Machine?{query}", user)
+        ven = get("/objects/Machine", user, **API_PARAMS, explain="true")
+        vendor_ids[user] = [m["id"] for m in ven["items"] if over_90(m)]
+        rule = ven["explain"]["policy"].get("rowFilter", [{}])[0].get("rule")
+        print(f"  {user}가 보는 설비: {BOLD}{vendor_ids[user]}{RESET}  (적용된 정책: {rule})")
+    check(
+        sorted(vendor_ids["venA"] + vendor_ids["venB"]) == sorted(api_ids),
+        "두 벤더의 답을 합치면 관리자 답과 같고, 서로 겹치지 않는다",
+    )
 
     finish()
 
