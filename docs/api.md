@@ -104,11 +104,42 @@ actions.yaml 밖에서 쓰는 코드다.
 
 | 메서드와 경로 | 하는 일 |
 |---|---|
-| `GET /object-types` | 객체 타입, 속성, 파생 속성, 링크 목록 |
+| `GET /object-types` | 객체 타입, 속성, 파생 속성, 링크, 시계열 목록 |
 | `GET /objects/{type}` | 객체 목록. 필터, 정렬, 페이지 |
 | `GET /objects/{type}/{id}` | 객체 하나 |
 | `GET /objects/{type}/{id}/links/{link}` | 링크를 따라간 객체 목록 |
 | `GET /objects/Machine/{id}/sensorReadings` | 센서 시계열 (`from`, `to`) |
+
+- 모든 조회 API에 `X-User-Id`가 필요하다. 없거나 없는 사용자면 401 `UNKNOWN_USER`이고, 입력 검사보다 먼저 한다.
+- 없는 객체 타입, 객체, 링크는 404 `NOT_FOUND`, id 형식이 틀리면(`/objects/Machine/abc`) 422 `INVALID_INPUT`이다.
+- 같은 쿼리 파라미터를 두 번 쓰면 필터, 범위 검사 전에 422 `INVALID_INPUT`으로 끝난다. 필터의 여러 값은 `__in`으로 쓴다. `/object-types`와 객체 하나 조회는 쿼리 파라미터를 받지 않는다.
+- 입력 오류의 `violations[].detail`은 `field`, `problem`, `value`다. 필터, 정렬, 페이지, 범위의 문제가 여럿이면 모두 담는다.
+
+### 객체 타입 목록
+
+```
+GET /object-types
+```
+
+```json
+{
+  "total": 9,
+  "items": [
+    {
+      "name": "Machine",
+      "description": "설비. 100대이고 ...",
+      "primaryKey": "machineId",
+      "properties": [{"name": "machineId", "type": "int", "description": "설비 번호 (1~100)", "values": [], "ref": null}],
+      "derived": [{"name": "status", "type": "enum", "description": "...", "values": ["DOWN", "MAINTENANCE", "READY", "RUNNING"]}],
+      "links": [{"name": "hasFailures", "to": "FailureEvent", "cardinality": "one_to_many", "description": "설비의 고장"}],
+      "timeseries": [{"name": "sensorReadings", "description": "...", "fields": [{"name": "volt", "type": "float", "description": "전압"}]}]
+    }
+  ]
+}
+```
+
+- 값은 `ontology/objects.yaml`, `links.yaml`에서 읽는다. `cardinality`는 links.yaml의 값 그대로고, `links`에는 역방향 링크(`failedOn` 등)도 들어간다.
+- 컬럼 이름과 파생 속성의 SQL은 내보내지 않는다. 실행한 SQL은 explain으로 본다.
 
 ### 목록 조회와 필터
 
@@ -124,7 +155,7 @@ GET /objects/Machine?riskLevel=HIGH&errorCount7d__gte=3&limit=20&offset=0
 | `sort=속성`, `sort=-속성` | 오름차순, 내림차순 | `sort=-errorCount7d` |
 | `limit`, `offset` | 페이지. `limit` 기본 50, 최대 500 | |
 
-파생 속성으로도 거를 수 있다.
+파생 속성으로도 거르고 정렬할 수 있다. json 속성(`riskReasons` 등)은 거르거나 정렬할 수 없다. 정렬하지 않거나 같은 값이면 primary key 오름차순이다.
 
 ```json
 {"type": "Machine", "total": 5, "items": [{"type": "Machine", "id": 23, "...": "..."}]}
@@ -143,14 +174,44 @@ GET /objects/Machine/17/links/hasFailures?isResolved=false
   "to": "FailureEvent",
   "total": 1,
   "items": [
-    {"type": "FailureEvent", "id": 742, "properties": {"datetime": "2015-11-27T06:00:00", "machineId": 17, "comp": "comp2"}, "derived": {"isResolved": false}, "masked": []}
+    {"type": "FailureEvent", "id": 121, "properties": {"failureId": 121, "datetime": "2015-11-27T06:00:00", "machineId": 17, "comp": "comp2"}, "derived": {"isResolved": false}, "masked": []}
   ]
 }
 ```
 
+쿼리 파라미터는 도착 객체 타입(여기서는 FailureEvent)의 필터, 정렬, 페이지다. 객체 하나로 이어지는 링크(`failedOn` 등)도 목록으로 준다.
+
+### 센서 시계열
+
+```
+GET /objects/Machine/17/sensorReadings?from=2016-01-01T03:00:00&to=2016-01-01T06:00:00
+```
+
+```json
+{
+  "from": {"type": "Machine", "id": 17},
+  "series": "sensorReadings",
+  "range": {"from": "2016-01-01T03:00:00", "to": "2016-01-01T06:00:00"},
+  "total": 3,
+  "items": [
+    {"datetime": "2016-01-01T04:00:00", "volt": 192.18, "rotate": 430.95, "pressure": 102.65, "vibration": 41.82}
+  ],
+  "masked": []
+}
+```
+
+- 범위는 `from < datetime <= to`이고 시각 순서로 준다. "최근 N일"과 같은 경계다 (결정 19).
+- `to`가 없거나 기준 시각보다 뒤면 기준 시각, `from`이 없으면 `to`의 24시간 전이다. 그래서 아무것도 주지 않으면 최근 24시간, 24행이다.
+- `range`는 실제로 쓴 범위다. 범위가 비면(`from`이 `to`나 기준 시각과 같거나 뒤) 422 `INVALID_INPUT`이다.
+- 받는 쿼리 파라미터는 `from`, `to`, `explain`뿐이다.
+
 ### explain
 
-어떤 목록 조회든 `?explain=true`를 붙이면, 엔진이 만든 SQL과 적용된 정책을 함께 돌려준다. 발표와 디버깅용이다.
+어떤 목록 조회든(객체 목록, 링크, 센서 시계열) `?explain=true`를 붙이면, 엔진이 만든 SQL과 적용된 정책을 함께 돌려준다. 발표와 디버깅용이다.
+
+- `sql`은 `items`를 고른 SELECT 문에 파라미터 값을 채운 문자열이다. `total`을 센 문장은 넣지 않는다.
+- `policy`는 벤더 정책(#19)을 붙이면 들어간다. 그 전에는 `sql`만 있다. 모양은 `ontology/policies.yaml`을 읽은 `rowFilter`(규칙과 설명 목록)와 `maskedColumns`(이름순)이고, 걸린 것만 담는다. 예시는 venA의 설비 목록이라 행 필터만 있고, 가림은 센서 시계열(`raw.telemetry`)에만 나온다.
+- `explain`은 `true`, `false`만 받는다. 다른 값은 422 `INVALID_INPUT`이다.
 
 ```json
 {
@@ -158,8 +219,8 @@ GET /objects/Machine/17/links/hasFailures?isResolved=false
   "total": 33,
   "items": [],
   "explain": {
-    "sql": "SELECT ... FROM core.machine WHERE model IN ('model1', 'model2') ...",
-    "policy": {"rowFilter": "model IN vendor A models", "maskedColumns": ["volt", "rotate", "pressure", "vibration"]}
+    "sql": "WITH clock(now) AS (...) SELECT ... FROM \"core\".\"machine\" \"t\" WHERE ... LIMIT 50 OFFSET 0",
+    "policy": {"rowFilter": [{"rule": "ownVendorMachines", "description": "자기 회사가 납품한 설비와 그 설비의 기록만 보인다 (결정 5)"}]}
   }
 }
 ```
