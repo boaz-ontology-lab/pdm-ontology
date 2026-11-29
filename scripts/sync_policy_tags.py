@@ -1,6 +1,7 @@
 """OpenMetadata의 PdmPolicy 태그와 ontology/policy_tags.yaml을 맞춘다 (#19, #23).
 
     uv run python scripts/sync_policy_tags.py          # OpenMetadata → 파일 (데모 3)
+    uv run python scripts/sync_policy_tags.py --force  # 태그를 통째로 뺀 것도 쓴다
     uv run python scripts/sync_policy_tags.py --push   # 파일 → OpenMetadata
 
 --push는 분류와 태그를 만들고(있으면 그대로) 파일에 적힌 테이블과 컬럼에 붙인다.
@@ -51,17 +52,23 @@ def snapshot(tables: list[dict]) -> dict:
     return {"classification": CLASSIFICATION, "synced_from": "openmetadata", "tags": tags}
 
 
-def pull(token: str) -> None:
+def pull(token: str, force: bool = False) -> None:
     query = f"database={DATABASE}&fields=tags,columns&limit=1000"
     tables = call(f"/tables?{query}", token)["data"]
     data = snapshot(tables)
-    if not data["tags"]:
-        # 빈 스냅샷이면 VENDOR 행 필터와 가림이 모두 풀린다. 새로 띄운 OpenMetadata에서 생긴다
-        sys.exit(f"{CLASSIFICATION} 태그가 하나도 없어 파일을 쓰지 않았다. make om-tags-push 먼저")
+    # 기존 스냅샷의 태그가 통째로 빠지면 그 제한이 오류 없이 풀린다.
+    # 새로 띄운 OpenMetadata나, 새 태그를 push하기 전에 pull하면 생긴다
+    old = yaml.safe_load(SNAPSHOT.read_text(encoding="utf-8")) if SNAPSHOT.exists() else {}
+    gone = sorted(set((old or {}).get("tags") or {}) - set(data["tags"]))
+    if gone and not force:
+        sys.exit(
+            f"태그 {gone}가 OpenMetadata에 하나도 안 붙어 있어 파일을 쓰지 않았다. "
+            "make om-tags-push 먼저. 일부러 뺀 것이면 --force"
+        )
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     SNAPSHOT.write_text(HEADER + text, encoding="utf-8")
     counts = {tag: sum(map(len, kinds.values())) for tag, kinds in data["tags"].items()}
-    print(f"{SNAPSHOT.relative_to(ROOT)} 갱신: {counts}")
+    print(f"{SNAPSHOT.name} 갱신: {counts}")
 
 
 def push(token: str) -> None:
@@ -116,4 +123,4 @@ if __name__ == "__main__":
     if "--push" in sys.argv[1:]:
         push(admin_token())
     else:
-        pull(admin_token())
+        pull(admin_token(), force="--force" in sys.argv[1:])

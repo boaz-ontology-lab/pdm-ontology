@@ -33,11 +33,23 @@ def test_snapshot_matches_committed_file():
     assert got["tags"] == committed["tags"]
 
 
-def test_pull_refuses_empty_snapshot(monkeypatch):
-    # 태그가 없는 OpenMetadata(새로 띄운 직후)에서 받으면 VENDOR 제한이 풀린 파일이 생긴다
-    before = SNAPSHOT.read_text(encoding="utf-8")
-    table = {"fullyQualifiedName": f"{DATABASE}.raw.errors", "tags": [], "columns": []}
-    monkeypatch.setattr(sync_policy_tags, "call", lambda *a, **k: {"data": [table]})
-    with pytest.raises(SystemExit):
-        sync_policy_tags.pull("token")
-    assert SNAPSHOT.read_text(encoding="utf-8") == before
+def test_pull_refuses_to_drop_a_whole_tag_unless_forced(monkeypatch, tmp_path):
+    # 새로 띄운 OpenMetadata(태그 없음)나, 새 태그를 push하기 전에 pull하면 제한이 조용히 풀린다
+    snap = tmp_path / "policy_tags.yaml"
+    snap.write_text(SNAPSHOT.read_text(encoding="utf-8"), encoding="utf-8")
+    before = snap.read_text(encoding="utf-8")
+    monkeypatch.setattr(sync_policy_tags, "SNAPSHOT", snap)
+    errors = {"fullyQualifiedName": f"{DATABASE}.raw.errors", "columns": []}
+
+    def pull(tags, force=False):
+        table = {**errors, "tags": tags}
+        monkeypatch.setattr(sync_policy_tags, "call", lambda *a, **k: {"data": [table]})
+        sync_policy_tags.pull("token", force=force)
+
+    for tags in ([], [label("VendorScoped")]):  # 전부 없음, ProcessParameter만 없음
+        with pytest.raises(SystemExit):
+            pull(tags)
+    assert snap.read_text(encoding="utf-8") == before
+
+    pull([label("VendorScoped")], force=True)
+    assert "ProcessParameter" not in yaml.safe_load(snap.read_text(encoding="utf-8"))["tags"]
