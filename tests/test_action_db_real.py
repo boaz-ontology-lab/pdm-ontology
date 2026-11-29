@@ -101,7 +101,7 @@ def test_demo_2_machine_17(client):
     wo = work_order(client, 17, "comp2")
     status, body = post(client, "completeReplacement", "mech1", workOrderId=wo)
     assert status == 201
-    assert body["created"][0]["source"] == "ACTION"
+    assert body["created"][0]["properties"]["source"] == "ACTION"
     assert last_status(body) == "READY"
     status, body = post(client, "restartMachine", "mgr1", machineId=17)
     assert (status, last_status(body)) == (200, "RUNNING")

@@ -222,8 +222,9 @@ def test_s1_request_inspection(engine, store):
     assert res.status == 201
     created = res.body["created"][0]
     assert created["type"] == "InspectionRequest"
-    assert created["status"] == "REQUESTED"
-    assert created["evidence"] == {"errorCount7d": 3, "riskLevel": "HIGH"}  # 서버가 채운다
+    assert created["properties"]["status"] == "REQUESTED"
+    # evidence는 서버가 채운다
+    assert created["properties"]["evidence"] == {"errorCount7d": 3, "riskLevel": "HIGH"}
     assert res.body["changes"] == []
     assert status_of(store, 49) == "RUNNING"
 
@@ -234,7 +235,11 @@ def test_s1_to_s4_demo_2(engine, store):
     res = run(engine, "createWorkOrder", "mgr1", machineId=17, comp="comp2",
               type="CORRECTIVE", assigneeId="mech1")  # fmt: skip
     assert res.status == 201
-    assert res.body["created"][0]["failureId"] == 121
+    assert res.body["created"][0]["properties"]["failureId"] == 121
+    # 객체 타입은 WorkOrder.type(CORRECTIVE)에 덮이지 않는다
+    created = res.body["created"][0]
+    assert (created["type"], created["properties"]["type"]) == ("WorkOrder", "CORRECTIVE")
+    assert created["id"] == created["properties"]["workOrderId"]
     assert res.body["changes"] == [
         {"type": "Machine", "id": 17, "field": "status", "before": "DOWN", "after": "MAINTENANCE"}
     ]
@@ -245,8 +250,9 @@ def test_s1_to_s4_demo_2(engine, store):
     res = run(engine, "completeReplacement", "mech1", workOrderId=wo)
     assert res.status == 201
     maint = res.body["created"][0]
-    assert (maint["type"], maint["id"], maint["source"]) == ("Maintenance", 3287, "ACTION")
-    assert maint["datetime"] == "2016-01-01T06:00:00"
+    assert (maint["type"], maint["id"]) == ("Maintenance", 3287)
+    assert maint["properties"]["source"] == "ACTION"
+    assert maint["properties"]["datetime"] == "2016-01-01T06:00:00"
     assert [(c["type"], c["field"], c["before"], c["after"]) for c in res.body["changes"]] == [
         ("WorkOrder", "status", "OPEN", "DONE"),
         ("WorkOrder", "completedAt", None, "2016-01-01T06:00:00"),
@@ -289,7 +295,7 @@ def test_s5_to_s7_simultaneous_failures(engine, store):
     res = run(engine, "createWorkOrder", "mgr1", machineId=88, comp="comp2",
               type="CORRECTIVE", assigneeId="mech1")  # fmt: skip
     assert res.status == 201
-    assert res.body["created"][0]["failureId"] == 648
+    assert res.body["created"][0]["properties"]["failureId"] == 648
     assert res.body["changes"] == []
     assert [f["failureId"] for f in res.body["remaining"]["uncoveredFailures"]] == [649]
     assert status_of(store, 88) == "DOWN"
@@ -313,7 +319,7 @@ def test_s8_preventive_from_inspection(engine, store):
     res = run(engine, "createWorkOrder", "mgr1", machineId=49, comp="comp3",
               type="PREVENTIVE", assigneeId="mech2", inspectionRequestId=1)  # fmt: skip
     assert res.status == 201
-    assert res.body["created"][0]["failureId"] is None
+    assert res.body["created"][0]["properties"]["failureId"] is None
     assert [(c["type"], c["field"], c["after"]) for c in res.body["changes"]] == [
         ("InspectionRequest", "status", "CONVERTED"),
         ("Machine", "status", "MAINTENANCE"),

@@ -242,7 +242,11 @@ class ActionEngine:
                         pending = self._flush(pending)
                         obj = store.create(effect.create, self._values(effect.values, names))
                         type_name, object_id = store.ref(obj)
-                        created.append({"type": type_name, "id": object_id, **self._json(obj)})
+                        # 속성은 properties로 감싼다. WorkOrder.type처럼 속성 이름이 type, id여도
+                        # 객체 타입을 덮지 않고, 조회 API의 객체 표현과 모양이 같다
+                        created.append(
+                            {"type": type_name, "id": object_id, "properties": self._json(obj)}
+                        )
                         continue
                     obj = effect.set_object.evaluate(store, names)
                     if pending is not None and store.ref(pending[0]) != store.ref(obj):
