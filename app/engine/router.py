@@ -5,34 +5,50 @@
 거치지 않으므로 입력 오류는 모두 QueryError이고, detail은 field, problem, value다.
 
 조회 엔진은 요청 세션(app/api/common.py Session.query)에서 받는다. 세션은 요청마다 열고 닫는다.
-사용자 확인(401)은 액션 API와 같은 current_user다.
+사용자 확인(401)은 액션 API와 같은 current_user다. 엔드포인트는 그 사용자의 엔진(for_actor)만
+받으므로 조회 정책(#19)을 빠뜨린 경로가 없다. 다른 벤더의 객체는 없는 객체와 같은 404다.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from collections.abc import Mapping
+from typing import Annotated, Any, Protocol
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import QueryParams
 
-from app.api.common import FAILURE_RESPONSES, SessionDep, current_user
-from app.engine.engine import QueryEngine
+from app.api.common import FAILURE_RESPONSES, CurrentUser, Session, SessionDep, current_user
+from app.engine.engine import ObjectRecord, QueryEngine
 from app.engine.query import RESERVED, QueryError, Statement
 from app.engine.spec import ObjectType, Ontology
 
 
-def get_query_engine(session: SessionDep) -> QueryEngine:
-    """이 요청 세션의 조회 엔진. 조회 엔진 없이 만든 세션이면 앱 구성 오류다."""
+def get_query_engine(session: SessionDep, user: CurrentUser) -> QueryEngine:
+    """이 요청 사용자가 볼 수 있는 것만 읽는 조회 엔진.
+
+    조회 엔진 없이 만든 세션이면 앱 구성 오류다.
+    """
     if session.query is None:
         raise RuntimeError("Session.query가 없습니다. 조회 API에는 조회 엔진이 필요합니다")
-    return session.query
+    return session.query.for_actor(_actor(session, session.query, user))
+
+
+def _actor(session: Session, engine: QueryEngine, user: Any) -> Mapping[str, Any]:
+    """current_user가 찾은 사용자 객체에서 정책이 읽는 User 속성(role, vendorId).
+
+    조회 엔진이 찾았으면 ObjectRecord이고, 액션 저장소가 찾았으면 그 저장소의 attr로 읽는다
+    (Users 프로토콜).
+    """
+    if isinstance(user, ObjectRecord):
+        return user.properties
+    return {name: session.action.store.attr(user, name) for name in engine.actor_attributes()}
 
 
 Engine = Annotated[QueryEngine, Depends(get_query_engine)]
 
 
-# 모든 조회 API는 사용자 확인부터 한다. 벤더 정책(#19)을 붙이면 엔드포인트가 user를 받는다
+# 모든 조회 API는 사용자 확인부터 한다. 엔진(get_query_engine)도 같은 사용자로 정책을 건다
 router = APIRouter(dependencies=[Depends(current_user)], responses=FAILURE_RESPONSES)
 
 NOT_FILTERS = RESERVED  # 목록과 링크에서 필터가 아닌 이름. 두 번 써도 __in을 권하지 않는다
@@ -76,7 +92,7 @@ def list_objects(
 ) -> Response:
     params = _params(request.query_params)
     page = engine.list(type, params)
-    return _with_explain(engine, page.to_json(), page.statement, params)
+    return _with_explain(engine, page.to_json(), page, params)
 
 
 @router.get(
@@ -110,7 +126,7 @@ def follow_link(
 ) -> Response:
     params = _params(request.query_params)
     page = engine.links(type, id, link, params)
-    return _with_explain(engine, page.to_json(), page.statement, params)
+    return _with_explain(engine, page.to_json(), page, params)
 
 
 @router.get(
@@ -133,7 +149,7 @@ def sensor_readings(
 ) -> Response:
     params = _params(request.query_params, filters=False)
     page = engine.series("Machine", id, "sensorReadings", params)
-    return _with_explain(engine, page.to_json(), page.statement, params)
+    return _with_explain(engine, page.to_json(), page, params)
 
 
 def _params(
@@ -169,12 +185,22 @@ def _invalid(field: str, value: str, problem: str) -> dict[str, Any]:
     return {"code": "INVALID_INPUT", "detail": {"field": field, "problem": problem, "value": value}}
 
 
+class Explained(Protocol):
+    """explain을 붙일 수 있는 응답. Page, LinkPage, SeriesPage가 이 모양이다."""
+
+    statement: Statement
+    policy: Mapping[str, Any]
+
+
 def _with_explain(
-    engine: QueryEngine, body: dict[str, Any], statement: Statement, params: dict[str, str]
+    engine: QueryEngine, body: dict[str, Any], page: Explained, params: dict[str, str]
 ) -> Response:
+    """explain=true면 items를 고른 SQL과 그 테이블에 걸린 정책을 담는다.
+
+    걸린 정책이 없으면(MANAGER 등) policy는 {}다.
+    """
     if params.get("explain") == "true":
-        # 정책(#19)을 붙이면 적용한 정책을 policy로 함께 담는다
-        body["explain"] = {"sql": engine.render(statement)}
+        body["explain"] = {"sql": engine.render(page.statement), "policy": dict(page.policy)}
     return JSONResponse(body)
 
 

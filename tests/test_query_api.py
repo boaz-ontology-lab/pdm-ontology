@@ -432,3 +432,87 @@ def test_session_without_query_engine_is_a_setup_error():
     client = TestClient(create_app(fixed_sessions(Session(action=action_engine()))))
     with pytest.raises(RuntimeError, match="Session.query"):
         get(client, "/objects/Machine")
+
+
+# ---------------------------------------------------------------------------
+# 조회 정책 (#19, docs/api.md 2장 "벤더 조회 제한"). 결과 자체는 test_engine_policy_db.py가 본다
+
+VEN_A = "venA"
+
+
+def test_vendor_list_is_filtered(client):
+    """완료 조건 1. 같은 요청이라도 실행자에 따라 설비 수가 다르다."""
+    assert get(client, "/objects/Machine", user="venA").json()["total"] == 33
+    assert get(client, "/objects/Machine", user="venB").json()["total"] == 67
+    assert get(client, "/objects/Machine", user="mgr1").json()["total"] == 100
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/objects/Machine/88",
+        "/objects/Machine/88/links/hasFailures",
+        "/objects/Machine/88/sensorReadings",
+        "/objects/FailureEvent/648",  # 설비 88의 고장
+        "/objects/FailureEvent/648/links/failedOn",  # 고장에서 설비로 우회
+    ],
+)
+def test_other_vendor_is_not_found_like_missing(client, url):
+    """다른 회사 설비와 그 기록은 403이 아니라 없는 것과 같은 404다. 응답에서 id만 다르다."""
+    assert get(client, url).status_code == 200
+    other = failure(get(client, url, user=VEN_A), 404, "NOT_FOUND")
+    missing_url = url.replace("88", "999").replace("648", "99999")
+    missing = failure(get(client, missing_url, user=VEN_A), 404, "NOT_FOUND")
+    assert other["message"].replace("88", "999").replace("648", "99999") == missing["message"]
+
+
+def test_vendor_link_reaches_only_own_machines(client):
+    """완료 조건 2. Vendor는 보이지만 supplies로 따라가면 다른 회사 설비가 나오지 않는다."""
+    body = get(client, "/objects/Vendor/2/links/supplies", user=VEN_A).json()
+    assert (body["total"], body["items"]) == (0, [])
+    body = get(client, "/objects/ErrorEvent", user=VEN_A, machineId="88").json()
+    assert body["total"] == 0
+
+
+def test_vendor_sensor_readings_are_masked(client):
+    body = get(client, "/objects/Machine/17/sensorReadings", user=VEN_A).json()
+    assert body["masked"] == ["volt", "rotate", "pressure", "vibration"]
+    assert body["total"] == 24
+    assert all(row["datetime"] for row in body["items"])
+    assert {row["volt"] for row in body["items"]} == {None}
+    assert get(client, "/objects/Machine/17/sensorReadings").json()["masked"] == []
+
+
+def test_explain_shows_policy(client):
+    """explain의 policy는 이 조회의 테이블에 걸린 정책이다. 없으면 {}다."""
+    rule = "ownVendorMachines"
+    body = get(client, "/objects/Machine", user=VEN_A, explain="true").json()
+    assert [r["rule"] for r in body["explain"]["policy"]["rowFilter"]] == [rule]
+    assert '"vendorId"' in body["explain"]["sql"]  # 실행한 SQL에 행 필터가 보인다
+
+    body = get(client, "/objects/Machine/17/links/hasFailures", user=VEN_A, explain="true").json()
+    assert [r["rule"] for r in body["explain"]["policy"]["rowFilter"]] == [rule]
+
+    body = get(client, "/objects/Machine/17/sensorReadings", user=VEN_A, explain="true").json()
+    policy = body["explain"]["policy"]
+    assert policy["maskedColumns"] == ["pressure", "rotate", "vibration", "volt"]
+    assert 'NULL AS "volt"' in body["explain"]["sql"]
+
+    assert get(client, "/objects/Machine", explain="true").json()["explain"]["policy"] == {}
+
+
+def test_actor_from_action_store(pg, ontology):
+    """사용자를 액션 저장소(메모리)에서 찾는 세션도 같은 정책이 걸린다 (router._actor)."""
+    engine = action_engine()
+
+    @contextmanager
+    def db_session():
+        conn = db.connect(autocommit=True)
+        try:
+            yield Session(action=engine, query=QueryEngine(ontology, conn))
+        finally:
+            conn.close()
+
+    client = TestClient(create_app(db_session))
+    assert get(client, "/objects/Machine", user=VEN_A).json()["total"] == 33
+    assert get(client, "/objects/Machine", user="mgr1").json()["total"] == 100
