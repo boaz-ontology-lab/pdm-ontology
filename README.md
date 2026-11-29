@@ -62,6 +62,8 @@ make check    # 린트, 테스트, 표기 규칙 검사 (CI와 같음)
 | `make conventions` | `ontology/*.yaml`이 표기 규칙을 따르는지 검사 |
 | `make up` / `make down` | Postgres, OpenMetadata 실행과 중지 (UI: http://localhost:8585, admin@open-metadata.org / admin) |
 | `make up-db` | Postgres만 실행 (가벼움). make가 없으면 `docker compose -f infra/docker-compose.yml up -d postgres` |
+| `make demo` | 처음부터 한 번에: 컨테이너, 적재, OpenMetadata 수집과 태그, API 서버. 끝나면 http://localhost:8000/demo. make가 없으면 `uv run python scripts/demo_up.py` (`--no-om`이면 OpenMetadata 없이) |
+| `make reset` | ops를 비워 데모를 처음 상태로. 서버는 띄워 둔 채로 된다. make가 없으면 `uv run python scripts/demo_up.py --reset` |
 | `make serve` | API 서버 실행 (http://localhost:8000/docs). 아래 "서버 실행" 참고 |
 | `make om-ingest` | OpenMetadata에 pdm DB의 `raw`, `ref`, `ops`, `core` 수집하고 테이블 설명, 소유자, 용어집(PdM) 용어를 붙임. `make up`과 `data/load.py` 다음에 실행. make가 없으면 `uv run python scripts/om_ingest.py` 다음에 `uv run python scripts/om_catalog.py` |
 | `make om-tags-push` | `ontology/policy_tags.yaml`에 적힌 `PdmPolicy` 태그를 OpenMetadata에 붙임. `make om-ingest` 다음에 한 번 |

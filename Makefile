@@ -1,4 +1,4 @@
-.PHONY: setup lint format test conventions check up up-db down serve om-ingest om-tags om-tags-push
+.PHONY: setup lint format test conventions check up up-db down serve demo reset om-ingest om-tags om-tags-push
 
 setup:        ## 의존성 설치
 	uv sync
@@ -30,6 +30,12 @@ down:         ## 전체 중지
 
 serve:        ## API 서버 실행 (http://localhost:8000/docs). make up-db와 적재 다음에
 	uv run uvicorn app.main:create_server --factory --reload
+
+demo:         ## 처음부터 한 번에: 띄우기, 적재, OpenMetadata, 서버 (http://localhost:8000/demo)
+	uv run python scripts/demo_up.py
+
+reset:        ## ops를 비워 데모를 처음 상태로 (서버는 띄워 둔 채로 된다)
+	uv run python scripts/demo_up.py --reset
 
 om-ingest:    ## OpenMetadata에 pdm DB 수집 (make up과 data/load.py 다음에)
 	uv run python scripts/om_ingest.py
