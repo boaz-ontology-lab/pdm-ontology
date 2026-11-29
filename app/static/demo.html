@@ -132,7 +132,7 @@
   <nav id="nav"></nav>
   <main id="main"></main>
   <aside>
-    <h3>설비 17 (mgr1로 조회) <button class="ghost" id="refresh">새로고침</button></h3>
+    <h3>설비 17 (관리자로 조회) <button class="ghost" id="refresh">새로고침</button></h3>
     <div id="m17" class="m17"></div>
     <h3>위험도 분포 (전체 설비)</h3>
     <div id="dist" class="dist"></div>
@@ -148,6 +148,10 @@
 
 <script>
 const USERS = ["mgr1", "mech1", "mech2", "fw1", "venA"];
+// 화면에 보이는 이름. API에는 그대로 X-User-Id(mgr1 등)를 보낸다
+const USER_NAMES = { mgr1: "관리자", mech1: "정비기사 1", mech2: "정비기사 2", mech3: "정비기사 3", fw1: "현장 작업자", fw2: "현장 작업자 2", venA: "벤더 A", venB: "벤더 B" };
+const ACTION_NAMES = { restartMachine: "재가동", createWorkOrder: "작업지시 생성", completeReplacement: "교체 완료" };
+const userName = (id) => USER_NAMES[id] ?? id;
 
 // ---- 요약 함수 -------------------------------------------------------------------
 const machineState = (r) => ({ status: r.derived?.status, riskLevel: r.derived?.riskLevel, riskReasons: r.derived?.riskReasons });
@@ -238,8 +242,9 @@ function machineModels(r) {
 
 function sameRequestTable(r) {
   // 같은 요청(설비 17 재가동)을 누가 했고, 왜 막혔는지. 감사 로그에서 읽는다
-  return table(["요청", "실행자", "역할", "결과", "이유"],
-    r.items.map((a) => [`재가동(machine ${a.target?.id})`, a.actor.userId, a.actor.role, pill(a.result),
+  // 실행자 이름이 역할 이름이라(관리자, 현장 작업자) 역할 열은 따로 두지 않는다
+  return table(["요청", "실행자", "결과", "이유"],
+    r.items.map((a) => [`설비 ${a.target?.id} ${ACTION_NAMES[a.action] ?? a.action}`, userName(a.actor.userId), pill(a.result),
       a.result === "ALLOWED" ? "조건 충족" : `${a.response?.message ?? ""} (${a.reasonCode})`]));
 }
 
@@ -277,14 +282,14 @@ const SCENES = [
         pick: (r) => table(["고장", "시각", "부품"], r.items.map((f) => [f.id, f.properties.datetime, f.properties.comp]), "미해결 고장"),
         expect: "고장 121, 2015-11-27, comp2" },
     ] },
-  { group: "데모 2. 액션 거버넌스", id: "2-1", title: "운영자가 재가동 → 거부",
-    say: "운영자(현장 작업자)가 설비 17을 다시 돌리려 합니다. 재가동은 관리자만 할 수 있어서 권한 단계에서 막힙니다.",
+  { group: "데모 2. 액션 거버넌스", id: "2-1", title: "현장 작업자가 재가동 → 거부",
+    say: "현장 작업자가 설비 17을 다시 돌리려 합니다. 재가동은 관리자만 할 수 있어서 권한 단계에서 막힙니다.",
     reqs: [{ user: "fw1", action: "restartMachine", body: { machineId: 17 }, pick: ACTION, expect: "403 DENIED ROLE_NOT_ALLOWED (권한 없음)" }] },
   { group: "데모 2. 액션 거버넌스", id: "2-2", title: "관리자가 재가동 → 거부",
     say: "관리자는 권한이 있습니다. 그래도 고치지 않은 고장이 남아 있으면 사전조건에서 막힙니다.",
     reqs: [{ user: "mgr1", action: "restartMachine", body: { machineId: 17 }, pick: ACTION, expect: "409 DENIED UNRESOLVED_FAILURE (미해결 고장 존재)" }] },
   { group: "데모 2. 액션 거버넌스", id: "2-3", title: "정비기사가 교체 완료",
-    say: "관리자가 고장 121에 작업지시를 내려 정비기사 mech1에게 맡기고, mech1이 교체를 끝냅니다. 고장이 해결되고 설비는 재가동 대기(READY)가 됩니다.",
+    say: "관리자가 고장 121에 작업지시를 내려 정비기사 1에게 맡기고, 정비기사 1이 교체를 끝냅니다. 고장이 해결되고 설비는 재가동 대기(READY)가 됩니다.",
     reqs: [
       { user: "mgr1", action: "createWorkOrder", body: { machineId: 17, comp: "comp2", type: "CORRECTIVE", assigneeId: "mech1", failureId: 121 },
         pick: ACTION, expect: "201 ALLOWED, Machine 17 DOWN→MAINTENANCE" },
@@ -298,7 +303,7 @@ const SCENES = [
     say: "같은 재가동 요청이 누가, 언제 보냈느냐에 따라 세 번 다른 결과를 받았습니다. 성공과 실패 모두 감사 로그에 남았고, 아래 표는 감사 로그에서 그대로 읽은 것입니다.",
     reqs: [
       { user: "mgr1", path: "/audit?action=restartMachine&targetId=17", pick: sameRequestTable,
-        expect: "fw1 DENIED 권한 없음 / mgr1 DENIED 미해결 고장 / mgr1 ALLOWED" },
+        expect: "현장 작업자 DENIED 권한 없음 / 관리자 DENIED 미해결 고장 / 관리자 ALLOWED" },
       { user: "mgr1", path: "/audit", pick: (r) => auditTable(r), expect: "작업지시와 교체 완료까지 5행" },
     ] },
 
@@ -385,7 +390,7 @@ function sensorTable(r) {
 }
 function auditTable(r) {
   return table(["#", "액션", "실행자", "결과", "사유"],
-    r.items.map((a) => [a.actionId, a.action, a.actor.userId, pill(a.result), a.reasonCode]), `total ${r.total}`);
+    r.items.map((a) => [a.actionId, ACTION_NAMES[a.action] ?? a.action, userName(a.actor.userId), pill(a.result), a.reasonCode]), `total ${r.total}`);
 }
 function highlight(v) {
   const json = JSON.stringify(v, null, 2);
@@ -475,7 +480,7 @@ function show(i) {
     const method = r.action ? "POST" : "GET";
     const path = r.action ? `/actions/${r.action}` : fillPath(r.path);
     h += `<div class="req" data-j="${j}"><div class="line">
-      <select class="user">${USERS.map((u) => `<option ${u === r.user ? "selected" : ""}>${u}</option>`).join("")}</select>
+      <select class="user">${USERS.map((u) => `<option value="${u}" ${u === r.user ? "selected" : ""}>${esc(userName(u))} (${u})</option>`).join("")}</select>
       <span class="method ${method}">${method}</span>
       <input class="path" value="${esc(path)}" spellcheck="false">
       <button class="run one">실행</button></div>
