@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 from app.engine import spec
@@ -141,3 +143,23 @@ def test_nul_in_a_string_id_is_an_input_error(engine):
         engine.get("User", "a\x00b")
     assert e.value.code == "INVALID_INPUT"
     assert e.value.violations[0]["detail"]["problem"] == "User의 id에 NUL 문자가 있습니다"
+
+
+def test_series(engine):
+    page = engine.series("Machine", "17", "sensorReadings")
+    assert (page.source.id, len(page.items)) == (17, 24)
+    assert page.items[-1]["datetime"] == datetime(2016, 1, 1, 6, 0)
+    for type_name, name in (("Machine", "temperature"), ("FailureEvent", "sensorReadings")):
+        with pytest.raises(QueryError) as e:
+            engine.series(type_name, 1, name)
+        assert e.value.code == "NOT_FOUND"
+    with pytest.raises(QueryError) as e:
+        engine.series("Machine", 999, "sensorReadings")
+    assert (e.value.code, e.value.message) == ("NOT_FOUND", "Machine 999이 없습니다")
+
+
+def test_require(engine):
+    assert engine.require("Machine", 17).id == 17
+    with pytest.raises(QueryError) as e:
+        engine.require("Machine", 999)
+    assert e.value.status == 404

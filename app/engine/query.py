@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from psycopg import sql
 
 from app.engine.derived import ROW_ALIAS
-from app.engine.spec import Derived, Link, ObjectType, Property, Side
+from app.engine.spec import Derived, Link, ObjectType, Property, Series, Side
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
@@ -25,6 +25,8 @@ MAX_OFFSET = 2**63 - 1  # Postgres OFFSET은 bigint다. 넘으면 DB 오류(500)
 RESERVED = frozenset({"sort", "limit", "offset", "explain"})  # 필터가 아닌 쿼리 파라미터
 ORDERED_TYPES = frozenset({"int", "float", "datetime"})  # __gte, __lte를 쓸 수 있는 타입
 OPERATORS = {"eq": "=", "gte": ">=", "lte": "<="}  # in은 = ANY(%s)로 따로 만든다
+SERIES_PARAMS = frozenset({"from", "to", "explain"})  # 시계열 조회가 받는 쿼리 파라미터
+SERIES_WINDOW = timedelta(hours=24)  # from이 없을 때 to에서 거슬러 올라가는 길이
 
 
 class QueryError(Exception):
@@ -189,10 +191,7 @@ def coerce(prop: Property | Derived, raw: str) -> Any:
         if prop.type == "bool":
             return {"true": True, "false": False}[raw]
         if prop.type == "datetime":
-            value = datetime.fromisoformat(raw)
-            if value.tzinfo is not None:
-                raise ValueError("시간대 없이 씁니다")
-            return value
+            return _naive_datetime(raw)
     except (ValueError, KeyError):
         raise QueryError(
             "INVALID_FILTER", f"{prop.name}의 값 '{raw}'를 {prop.type}로 읽을 수 없습니다"
@@ -218,6 +217,54 @@ def _int_param(
     if value is None or value < low or (high is not None and value > high):
         bound = f"{low}~{high}" if high is not None else f"{low} 이상"
         raise QueryError("INVALID_INPUT", f"{name}은 {bound}의 정수여야 합니다 ('{raw}')")
+    return value
+
+
+def parse_series_range(params: Mapping[str, str], now: datetime) -> tuple[datetime, datetime]:
+    """시계열 조회의 from, to를 읽는다. 범위는 from < 시각 <= to다 (결정 19와 같은 경계).
+
+    to가 없거나 기준 시각보다 뒤면 기준 시각이고, from이 없으면 to의 24시간 전이다.
+    문제는 모두 모아 한 번에 알린다.
+    """
+    violations: list[dict[str, Any]] = []
+    for key in params:
+        if key not in SERIES_PARAMS:
+            problem = f"없는 파라미터입니다 ({', '.join(sorted(SERIES_PARAMS))})"
+            violations.append(_detail("INVALID_INPUT", key, params[key], problem))
+    values: dict[str, datetime | None] = {}
+    for name in ("from", "to"):
+        raw = params.get(name)
+        values[name] = None
+        if raw is None:
+            continue
+        try:
+            values[name] = _naive_datetime(raw)
+        except ValueError:
+            problem = f"{name}은 시간대 없는 ISO 8601 시각이어야 합니다 ('{raw}')"
+            violations.append(_detail("INVALID_INPUT", name, raw, problem))
+    if not violations:
+        end = min(values["to"] or now, now)
+        try:
+            start = values["from"] or end - SERIES_WINDOW
+        except OverflowError:  # to가 0001-01-01 같은 값이면 24시간 전이 없다
+            start = end
+        if start >= end:
+            problem = f"from은 to와 기준 시각({now.isoformat()})보다 앞이어야 합니다"
+            violations.append(_detail("INVALID_INPUT", "from", params.get("from"), problem))
+    if violations:
+        message = "; ".join(v["detail"]["problem"] for v in violations)
+        raise QueryError(violations[0]["code"], message, violations)
+    return start, end
+
+
+def _detail(code: str, field: str, value: Any, problem: str) -> dict[str, Any]:
+    return {"code": code, "detail": {"field": field, "problem": problem, "value": value}}
+
+
+def _naive_datetime(raw: str) -> datetime:
+    value = datetime.fromisoformat(raw)
+    if value.tzinfo is not None:
+        raise ValueError("시간대 없이 씁니다")
     return value
 
 
@@ -333,6 +380,40 @@ def _order(obj: ObjectType, keys: tuple[SortKey, ...]) -> sql.Composed:
         sql.SQL("{} {}").format(_column(obj, k.prop), sql.SQL("DESC" if k.descending else "ASC"))
         for k in keys
     )
+
+
+SERIES_TIME = "datetime"  # 시계열 응답 행에서 시각을 담는 키
+
+
+def select_series(
+    series: Series, key_values: Mapping[str, Any], start: datetime, end: datetime
+) -> Statement:
+    """객체 하나의 시계열에서 start < 시각 <= end인 행을 시각 순서로 고른다.
+
+    key_values는 그 객체의 속성 값이다. series.key로 시계열의 행을 고른다.
+    """
+    alias = sql.Identifier("s")
+    time = sql.Identifier("s", series.time_column)
+    keys = [
+        sql.SQL("{} = %s").format(sql.Identifier("s", column)) for column in series.key.values()
+    ]
+    columns = [sql.SQL("{} AS {}").format(time, sql.Identifier(SERIES_TIME))] + [
+        sql.SQL("{} AS {}").format(sql.Identifier("s", f.column), sql.Identifier(name))
+        for name, f in series.fields.items()
+    ]
+    schema, table = series.source.split(".")
+    query = sql.SQL(
+        "SELECT {columns} FROM {source} {alias} WHERE {keys} AND {time} > %s AND {time} <= %s "
+        "ORDER BY {time}"
+    ).format(
+        columns=sql.SQL(", ").join(columns),
+        source=sql.Identifier(schema, table),
+        alias=alias,
+        keys=sql.SQL(" AND ").join(keys),
+        time=time,
+    )
+    params = tuple(key_values.get(prop) for prop in series.key)
+    return Statement(query, (*params, start, end))
 
 
 # ---------------------------------------------------------------------------

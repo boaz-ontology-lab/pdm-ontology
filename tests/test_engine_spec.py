@@ -164,3 +164,32 @@ def test_percent_in_derived_sql_is_escaped(docs):
     objects_doc["Machine"]["derived"]["hasOpenWorkOrder"]["sql"] = "'a%' = 'a%'"
     expr = spec.build(objects_doc, links_doc).object("Machine").derived["hasOpenWorkOrder"].expr
     assert expr.as_string(None) == "'a%%' = 'a%%'"
+
+
+def test_timeseries_is_parsed():
+    series = spec.load().object("Machine").timeseries["sensorReadings"]
+    assert (series.source, series.key, series.time_column) == (
+        "raw.telemetry",
+        {"machineId": "machine_id"},
+        "datetime",
+    )
+    assert list(series.fields) == ["volt", "rotate", "pressure", "vibration"]
+    assert series.fields["volt"].type == "float"
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("source", "telemetry", "schema.table"),
+        ("key", {"machineID": "machine_id"}, "key의 machineID"),
+        ("key", {}, "key가 비어"),
+        ("time", {"column": "datetime", "type": "string"}, "time은 datetime"),
+        ("fields", {}, "fields가 비어"),
+        ("fields", {"volt": {"column": "volt", "type": "number"}}, "sensorReadings.volt"),
+    ],
+)
+def test_bad_timeseries(docs, key, value, expected):
+    objects_doc, links_doc = copy.deepcopy(docs)
+    objects_doc["Machine"]["timeseries"]["sensorReadings"][key] = value
+    problems = _problems(objects_doc, links_doc)
+    assert any("Machine.sensorReadings" in p and expected in p for p in problems), problems
