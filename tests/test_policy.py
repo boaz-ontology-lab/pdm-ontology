@@ -179,7 +179,12 @@ def test_tag_with_no_targets_means_nothing_to_filter():
         ({"tags": KINDS}, {"tags": {"ProcessParameter": {"columns": ["raw.maintenance.comp"]}}},
          "raw.maintenance은 객체나 시계열"),
         ({"tags": KINDS}, {"tags": {"ProcessParameter": {"columns": ["raw.telemetry.speed"]}}},
-         "시계열 raw.telemetry에 없는 컬럼 speed"),
+         "시계열 raw.telemetry의 값 컬럼이 아닌 speed"),
+        # key와 시각을 가리면 결과가 바뀌지 않거나(key는 응답에 없다) 시계열을 쓸 수 없다
+        ({"tags": KINDS}, {"tags": {"ProcessParameter": {"columns": ["raw.telemetry.machine_id"]}}},
+         "값 컬럼이 아닌 machine_id"),
+        ({"tags": KINDS}, {"tags": {"ProcessParameter": {"columns": ["raw.telemetry.datetime"]}}},
+         "값 컬럼이 아닌 datetime"),
         ({"tags": KINDS}, {"tags": {"ProcessParameter": {"columns": ["core.machine.speed"]}}},
          "없는 컬럼 speed"),
         ({**vendor_filter(), "rules": {"r": {**RULE, "lookup": "raw.vendor_models"}}}, TAGS,
@@ -201,6 +206,18 @@ def test_policy_must_match_objects(policies, tags, message):
         check_policy(policy, OBJECTS)
     with pytest.raises(PolicyError, match=message):
         Visibility(policy, OBJECTS)
+
+
+def test_undeclared_tags_are_ignored():
+    """policies.yaml의 tags에 없는 태그는 정책에 쓰이지 않는다. 카탈로그에서 새 태그를 만들어
+    어디에 붙여도(객체가 읽지 않는 raw.maintenance라도) 로드가 멈추지 않는다."""
+    tags = {"tags": {**REAL_TAGS["tags"], "Pii": {"tables": ["raw.maintenance"],
+                                                   "columns": ["raw.users.name"]}}}  # fmt: skip
+    policies = yaml.safe_load((ONTOLOGY / "policies.yaml").read_text(encoding="utf-8"))
+    policy = parse_policy(policies, tags)
+    check_policy(policy, OBJECTS)
+    assert "Pii" not in policy.tag_tables and "Pii" not in policy.tag_columns
+    assert policy.for_role("VENDOR") == parse_policy(policies, REAL_TAGS).for_role("VENDOR")
 
 
 def test_load_policy_checks_objects(tmp_path: Path):

@@ -94,7 +94,11 @@ class RolePolicy:
         return self.masked_by_table.get(table, frozenset())
 
     def explain(self, table: str) -> dict[str, Any]:
-        """explain 응답의 policy. 걸린 것이 없으면 빈 dict."""
+        """explain 응답의 policy. 걸린 것이 없으면 빈 dict.
+
+        explain은 SQL 수준의 설명이라 maskedColumns는 table의 DB 컬럼 이름이다.
+        응답의 masked(가린 속성 이름)와는 다를 수 있다.
+        """
         out: dict[str, Any] = {}
         if rules := self.row_rules(table):
             out["rowFilter"] = [{"rule": r.name, "description": r.description} for r in rules]
@@ -180,14 +184,17 @@ def _parse_tags(
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[tuple[str, str], ...]]]:
     """스냅샷의 태그. 태그를 모두 떼어 스냅샷에서 빠졌으면 대상이 없는 것이다.
 
-    정책이 쓰지 않는 태그(분류에 새로 생긴 태그)는 대상만 읽어 둔다. 정책 종류와 다르게
-    붙었으면(테이블 태그가 컬럼에) 오류다.
+    policies.yaml의 tags에 적지 않은 태그(분류에 새로 생긴 태그)는 어디에 붙어도 결과가 같으므로
+    읽지 않는다. 카탈로그에서 태그를 만드는 일로 서버가 멈추지 않게 한다. 적은 태그가 종류와
+    다르게 붙었으면(테이블 태그가 컬럼에) 오류다.
     """
     tables: dict[str, tuple[str, ...]] = {}
     columns: dict[str, tuple[tuple[str, str], ...]] = {}
     for tag, body in tags.items():
         body = body or {}
         kind = kinds.get(tag)
+        if kind is None:
+            continue
         if body.get("tables"):
             if kind == "column":
                 raise PolicyError(f"policy_tags.{tag}: 컬럼 태그가 테이블에 붙었다")
@@ -235,7 +242,7 @@ class _Objects:
         self.type_of: dict[str, str] = {}
         self.prop: dict[str, dict[str, str]] = {}  # 타입 → 컬럼 → 속성
         self.pk: dict[str, str] = {}
-        self.series: dict[str, set[str]] = {}  # 시계열 source → 컬럼 (key, time, fields)
+        self.series: dict[str, set[str]] = {}  # 시계열 source → 값 컬럼 (fields). 가릴 수 있는 것
         self.series_key: dict[str, set[str]] = {}  # 시계열 source → key 컬럼
         for name, body in objects.items():
             source = body["source"]
@@ -251,7 +258,7 @@ class _Objects:
                 keys = set(series["key"].values())
                 fields = {f["column"] for f in series["fields"].values()}
                 self.series_key[series["source"]] = keys
-                self.series[series["source"]] = keys | {series["time"]["column"]} | fields
+                self.series[series["source"]] = fields
 
     def column_prop(self, type_name: str, column: str, where: str) -> str:
         prop = self.prop[type_name].get(column)
@@ -286,7 +293,9 @@ def _check(policy: Policy, objs: _Objects) -> None:
             if table_kind(table, where) == "object":
                 objs.column_prop(objs.type_of[table], column, where)
             elif column not in objs.series[table]:
-                raise PolicyError(f"{where}: 시계열 {table}에 없는 컬럼 {column}")
+                raise PolicyError(
+                    f"{where}: 시계열 {table}의 값 컬럼이 아닌 {column}. key와 시각은 가릴 수 없다"
+                )
 
     user_props = set(objs.prop.get("User", {}).values())
     for role in policy.roles.values():

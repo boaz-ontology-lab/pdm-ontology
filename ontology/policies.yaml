@@ -22,8 +22,9 @@
 #
 # 한 테이블에 행 필터가 여럿 걸리면 모두 만족해야 한다.
 # tags에 적은 태그가 policy_tags.yaml에 없으면(아무 데도 붙지 않았으면) 대상이 없는 것으로 본다.
-# 태그는 객체나 시계열이 읽는 테이블에 붙인다(objects.yaml의 source). 그 밖의 테이블에 붙으면
-# 결과가 바뀌지 않으므로 로드할 때 오류다. 예: Maintenance는 raw.maintenance가 아니라 core.maintenance
+# tags에 적은 태그는 객체나 시계열이 읽는 곳에 붙인다(objects.yaml의 source, 시계열은 값 컬럼만).
+# 그 밖에 붙으면 결과가 바뀌지 않으므로 로드할 때 오류다. 예: Maintenance는 core.maintenance를 읽는다
+# tags에 적지 않은 태그는 정책에 쓰이지 않으므로 어디에 붙어 있어도 무시한다
 # 조회 엔진은 SQL에, 액션 엔진은 대상 찾기와 입력 ref 검사에 같은 규칙을 쓴다. 보이지 않으면 없는 것과 같다.
 
 tags:
