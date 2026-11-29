@@ -7,7 +7,7 @@ from typing import Annotated
 
 import pytest
 from action_memory_store import NOW, MemoryStore, demo_store
-from fastapi import Query
+from fastapi import HTTPException, Query
 from fastapi.testclient import TestClient
 
 from app.action.engine import ActionEngine
@@ -100,6 +100,31 @@ def test_wrong_method_uses_common_shape(client):
     assert res.headers["allow"] == "POST"
 
 
+@pytest.mark.parametrize(
+    ("status", "code", "stage"),
+    [
+        (404, "NOT_FOUND", "INPUT"),
+        (405, "METHOD_NOT_ALLOWED", "INPUT"),
+        (418, "HTTP_ERROR", "INPUT"),
+        (503, "HTTP_ERROR", "SERVER"),  # 5xx는 요청 탓이 아니다
+    ],
+)
+def test_http_exception_stage(store, status, code, stage):
+    app = create_app(fixed_sessions(Session(ActionEngine(SPEC, store, clock=lambda: NOW))))
+
+    @app.get("/_raise")
+    def _raise() -> dict:
+        raise HTTPException(status)
+
+    res = TestClient(app).get("/_raise")
+    assert res.status_code == status
+    assert (res.json()["result"], res.json()["stage"], res.json()["reasonCode"]) == (
+        "ERROR",
+        stage,
+        code,
+    )
+
+
 @pytest.fixture
 def probe(store: MemoryStore) -> TestClient:
     """FastAPI 검증을 거치는 라우트. 이 PR의 라우트는 본문을 엔진이 검증해서 따로 만든다."""
@@ -128,7 +153,7 @@ def test_fastapi_validation_uses_common_shape(probe, params, detail):
 
 
 def test_sessions_open_per_request(store):
-    """요청마다 세션을 열고 응답 전에 닫는다. DB 저장소는 여기서 연결을 열고 닫는다."""
+    """요청마다 세션을 열고 응답을 보낸 뒤 닫는다. DB 저장소는 여기서 연결을 열고 닫는다."""
     log = []
     engine = ActionEngine(SPEC, store, clock=lambda: NOW)
 

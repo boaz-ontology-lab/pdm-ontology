@@ -101,7 +101,12 @@ class Session:
     action: ActionEngine
 
 
-# 부를 때마다 세션 하나를 열고 닫는 context manager를 돌려준다. DB면 연결 하나를 연다
+# 부를 때마다 세션 하나를 열고 닫는 context manager를 돌려준다. 만드는 쪽의 약속:
+# - DB면 autocommit 연결 하나를 연다. 쓰기는 엔진이 store.transaction()으로 커밋하고, 감사 로그는
+#   그 밖에서 한 문장으로 커밋한다. autocommit이 아니면 첫 SELECT가 트랜잭션을 열어 둘 다 깨진다
+# - 닫을 때는 커밋하지 않고 연결만 닫는다. 열린 트랜잭션이 남지 않으니 롤백할 것도 없다
+# - 엔드포인트의 예외(ApiError 등)가 with 블록으로 던져져도 같다. 연결만 닫고 예외는 그대로 둔다
+# - 닫기는 응답을 보낸 뒤다 (get_session). 여기서 실패해도 응답은 바뀌지 않는다
 SessionFactory = Callable[[], AbstractContextManager[Session]]
 
 
@@ -116,7 +121,11 @@ def fixed_sessions(session: Session) -> SessionFactory:
 
 
 def get_session(request: Request) -> Iterator[Session]:
-    """app.state.sessions(app/main.py)로 요청마다 세션을 열고, 응답 뒤 닫는다."""
+    """app.state.sessions(app/main.py)로 요청마다 세션을 연다.
+
+    scope를 주지 않은 yield Depends라서 세션은 응답을 보낸 뒤 닫힌다.
+    응답 전에 닫아야 하면 Depends(get_session, scope="function")로 바꾼다.
+    """
     with request.app.state.sessions() as session:
         yield session
 
@@ -191,7 +200,8 @@ _HTTP_CODES = {404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}
 
 async def _on_http_error(request: Request, exc: HTTPException) -> Response:
     code = _HTTP_CODES.get(exc.status_code, "HTTP_ERROR")
-    response = failure(exc.status_code, "ERROR", "INPUT", code)
+    stage = "INPUT" if exc.status_code < 500 else "SERVER"  # 4xx는 요청 탓, 5xx는 서버 탓
+    response = failure(exc.status_code, "ERROR", stage, code)
     if exc.headers:  # 405의 Allow 같은 헤더는 그대로 둔다
         response.headers.update(exc.headers)
     return response

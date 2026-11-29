@@ -30,8 +30,12 @@
 | 사전조건 거부 | 409 | `DENIED` | `PRECONDITION` | `UNRESOLVED_FAILURE`, `OPEN_WORK_ORDER` |
 | 입력 오류 | 422 | `ERROR` | `INPUT` | 필수값 누락, 잘못된 필터, `comp5` |
 | 대상 없음 | 404 | `ERROR` | `INPUT` | 없는 설비, 다른 벤더의 설비 |
+| 메서드 오류 | 405 | `ERROR` | `INPUT` | `GET /actions/restartMachine` (`METHOD_NOT_ALLOWED`) |
+| 그 밖의 요청 오류 | 4xx | `ERROR` | `INPUT` | 위에 없는 HTTP 오류 (`HTTP_ERROR`) |
+| 서버 오류 | 5xx | `ERROR` | `SERVER` | 서버가 HTTPException으로 낸 오류 (`HTTP_ERROR`) |
 
 - 거부도 정상적인 결과다. 액션은 거부되어도 감사 로그를 남기고 `actionId`를 돌려준다.
+- 처리하지 못한 예외(엔진 버그 등)는 이 모양이 아니라 FastAPI 기본 500으로 나간다. 이때는 감사 로그도 남지 않는다.
 - 다른 벤더의 설비를 조회하면 403이 아니라 **404**를 돌려준다. 403은 그 설비가 있다는 사실을 알려 주기 때문이다.
 - FastAPI의 기본 422 응답(`{"detail": [...]}`)과 404, 405 같은 HTTP 오류도 예외 핸들러로 아래 실패 응답 모양으로 바꾼다. 입력 오류의 `detail`은 `field`, `problem`, `value`다.
 - LLM 도구를 감싸는 코드는 상태 코드와 상관없이 응답 본문을 그대로 넘긴다.
