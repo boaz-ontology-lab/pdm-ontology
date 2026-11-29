@@ -250,3 +250,12 @@ def test_openapi_lists_routes(client):
     paths = client.get("/openapi.json").json()["paths"]
     assert "/actions/{actionName}" in paths  # docs/api.md 3장과 같은 이름
     assert "/audit" in paths
+
+
+def test_demo_page_is_served_without_user_and_hidden_from_openapi(client):
+    """/demo는 데모 대본을 버튼으로 옮긴 페이지다. 사용자 헤더 없이 열리고 API 문서에는 없다."""
+    res = client.get("/demo")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/html")
+    assert "/actions/" in res.text
+    assert "/demo" not in client.get("/openapi.json").json()["paths"]

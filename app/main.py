@@ -15,9 +15,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
 import psycopg
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 
 from app.action import db_store
 from app.action.db_store import DbStore
@@ -31,6 +33,8 @@ from app.engine.query import QueryError
 from app.engine.router import router as query_router
 from app.policy.policy import load_policy, load_visibility
 
+DEMO_PAGE = Path(__file__).parent / "static" / "demo.html"
+
 
 def create_app(sessions: SessionFactory) -> FastAPI:
     app = FastAPI(
@@ -42,6 +46,12 @@ def create_app(sessions: SessionFactory) -> FastAPI:
     app.state.sessions = sessions
     app.include_router(query_router, tags=["query"])
     app.include_router(action_router, tags=["action"])
+
+    @app.get("/demo", include_in_schema=False)
+    def demo_page() -> FileResponse:
+        # 데모 1, 2, 3 시나리오를 장면 버튼으로 옮긴 페이지. 같은 API를 브라우저에서 부른다
+        return FileResponse(DEMO_PAGE)
+
     return app
 
 
