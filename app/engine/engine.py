@@ -16,16 +16,10 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
+from app import clock as vclock
 from app.engine import query as q
 from app.engine.query import ListQuery, QueryError, Statement
 from app.engine.spec import Link, ObjectType, Ontology
-
-# 결정 7의 기준 시각. A의 가상 시계(#28)가 생기면 그 now를 QueryEngine에 넘긴다
-BASE_TIME = datetime(2016, 1, 1, 6, 0)
-
-
-def fixed_clock() -> datetime:
-    return BASE_TIME
 
 
 class LinkCardinalityError(LookupError):
@@ -86,7 +80,7 @@ class QueryEngine:
         self,
         ontology: Ontology,
         conn: psycopg.Connection,
-        clock: Callable[[], datetime] = fixed_clock,
+        clock: Callable[[], datetime] = vclock.now,
     ) -> None:
         self.ontology = ontology
         self.conn = conn
