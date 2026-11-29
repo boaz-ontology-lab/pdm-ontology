@@ -1,4 +1,4 @@
-.PHONY: setup lint format test conventions check up up-db down om-ingest om-tags om-tags-push
+.PHONY: setup lint format test conventions check up up-db down serve om-ingest om-tags om-tags-push
 
 setup:        ## 의존성 설치
 	uv sync
@@ -27,6 +27,9 @@ up-db:        ## Postgres만 실행 (OpenMetadata 없이, 조회·액션 개발�
 
 down:         ## 전체 중지
 	docker compose -f infra/docker-compose.yml down
+
+serve:        ## API 서버 실행 (http://localhost:8000/docs). make up-db와 적재 다음에
+	uv run uvicorn app.main:create_server --factory --reload
 
 om-ingest:    ## OpenMetadata에 pdm DB 수집 (make up과 data/load.py 다음에)
 	uv run python scripts/om_ingest.py

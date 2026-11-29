@@ -62,9 +62,23 @@ make check    # 린트, 테스트, 표기 규칙 검사 (CI와 같음)
 | `make conventions` | `ontology/*.yaml`이 표기 규칙을 따르는지 검사 |
 | `make up` / `make down` | Postgres, OpenMetadata 실행과 중지 (UI: http://localhost:8585, admin@open-metadata.org / admin) |
 | `make up-db` | Postgres만 실행 (가벼움). make가 없으면 `docker compose -f infra/docker-compose.yml up -d postgres` |
+| `make serve` | API 서버 실행 (http://localhost:8000/docs). 아래 "서버 실행" 참고 |
 | `make om-ingest` | OpenMetadata에 pdm DB의 `raw`, `ref`, `ops`, `core` 수집. `make up`과 `data/load.py` 다음에 실행. make가 없으면 `uv run python scripts/om_ingest.py` |
 | `make om-tags-push` | `ontology/policy_tags.yaml`에 적힌 `PdmPolicy` 태그를 OpenMetadata에 붙임. `make om-ingest` 다음에 한 번 |
 | `make om-tags` | OpenMetadata에서 `PdmPolicy` 태그가 붙은 테이블과 컬럼을 읽어 `ontology/policy_tags.yaml`을 덮어씀. 화면에서 태그를 바꾼 뒤 실행 |
+
+## 서버 실행
+
+```bash
+make up-db                      # Postgres
+uv run python data/load.py      # 처음 한 번, 또는 DB를 처음 상태로 되돌릴 때
+make serve                      # make가 없으면 uv run uvicorn app.main:create_server --factory --reload
+```
+
+- API 문서와 시험 호출: http://localhost:8000/docs. 실행자는 `X-User-Id` 헤더로 보낸다 (`fw1`, `mech1`, `mgr1`, `venA` 등)
+- 연결 설정은 `app/db.py`를 따른다 (환경 변수, `infra/.env`, 기본값 순)
+- 요청마다 DB 연결을 하나 열고 닫는다. 조회 정책(`ontology/policies.yaml`)은 서버를 띄울 때 읽고, 틀렸으면 서버가 뜨지 않는다
+- 액션은 `ops` 스키마에만 쓴다. 데모를 처음부터 다시 하려면 `data/load.py`를 다시 실행한다
 
 ## 문서
 
