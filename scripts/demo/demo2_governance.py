@@ -10,7 +10,7 @@
     관리자 재가동           → 200  READY → RUNNING
     감사 로그              → 거부와 성공이 모두 남아 있다
 
-ops를 비운 상태(설비 17이 DOWN)에서 시작한다. 다시 하려면 reset_ops.py를 먼저 실행한다.
+ops를 비운 상태(설비 17이 DOWN)에서 시작한다. 다시 하려면 make reset을 먼저 실행한다.
 
     uv run python scripts/demo/demo2_governance.py [--pause]
 """
@@ -52,7 +52,8 @@ def main() -> None:
     if status != "DOWN":
         sys.exit(
             f"설비 {MACHINE}이 {status}입니다. DOWN에서 시작해야 합니다. "
-            "`uv run python scripts/demo/reset_ops.py`로 ops를 비운 뒤 다시 실행하세요."
+            "`make reset`(make가 없으면 `uv run python scripts/demo_up.py --reset`)으로 "
+            "ops를 비운 뒤 다시 실행하세요."
         )
     before = max((r["actionId"] for r in get("/audit", "mgr1")["items"]), default=0)
 

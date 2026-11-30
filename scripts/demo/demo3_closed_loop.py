@@ -5,7 +5,7 @@
            다른 회사 설비는 조회도 액션도 "없는 설비"와 같은 404다
 [태그, 선택] --tag-step: OpenMetadata에서 태그를 떼면 코드 수정 없이 벤더가 보는 것이 바뀐다
 
-ops를 비운 상태에서 시작하는 것을 권장한다 (reset_ops.py).
+ops를 비운 상태에서 시작하는 것을 권장한다 (make reset).
 
     uv run python scripts/demo/demo3_closed_loop.py [--pause] [--machine 23] [--tag-step]
 """

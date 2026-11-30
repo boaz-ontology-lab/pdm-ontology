@@ -65,10 +65,25 @@ def om_ready() -> bool:
 
 
 def reset() -> None:
-    # TRUNCATE는 감사 로그 트리거(UPDATE, DELETE만 막는다)에 걸리지 않는다.
-    # RESTART IDENTITY로 maintenance_log는 원본 뒤 3287부터 다시 붙는다
-    with connect() as conn:
-        conn.execute(f"TRUNCATE {', '.join(OPS_TABLES)} RESTART IDENTITY")
+    """ops를 비운다. 원본과 합성 데이터는 그대로다 (결정 6). 데모 초기화는 이 함수 하나로 한다.
+
+    TRUNCATE는 감사 로그 트리거(UPDATE, DELETE만 막는다)에 걸리지 않는다.
+    RESTART IDENTITY로 maintenance_log는 원본 뒤 3287부터 다시 붙는다.
+    """
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('ops.audit_log') IS NOT NULL")
+        if not cur.fetchone()[0]:
+            sys.exit(
+                "ops 테이블이 없다. 적재하지 않았거나 예전 스키마로 적재한 DB다.\n"
+                "`uv run python data/load.py`로 다시 적재한다. 적재하면 ops도 빈 상태로 만들어진다"
+            )
+        counts = {}
+        for table in OPS_TABLES:
+            cur.execute(f"SELECT count(*) FROM {table}")
+            counts[table] = cur.fetchone()[0]
+        cur.execute(f"TRUNCATE {', '.join(OPS_TABLES)} RESTART IDENTITY")
+    for table, n in counts.items():
+        print(f"  {table}: {n}행 삭제")
     print("ops를 비웠다. 설비 17과 88은 다시 DOWN이다")
 
 

@@ -112,18 +112,8 @@ def changes(res: Response) -> None:
     for c in res.body.get("changes", []):
         print(f"    {c['type']} {c['id']}.{c['field']}: {c['before']} → {c['after']}")
     for c in res.body.get("created", []):
-        rest = {k: v for k, v in c.items() if k not in ("type", "id")}
-        # created의 "type"은 WorkOrder의 type 속성(CORRECTIVE 등)에 덮일 수 있다.
-        # 그래서 primary key로 이름을 정한다
-        name = PK_TYPES.get(next(iter(rest), ""), c["type"])
-        print(f"    + {name} {c['id']} {json.dumps(rest, ensure_ascii=False, default=str)}")
-
-
-PK_TYPES = {
-    "workOrderId": "WorkOrder",
-    "maintId": "Maintenance",
-    "inspectionRequestId": "InspectionRequest",
-}
+        props = json.dumps(c["properties"], ensure_ascii=False, default=str)
+        print(f"    + {c['type']} {c['id']} {props}")
 
 
 def note(text: str) -> None:
