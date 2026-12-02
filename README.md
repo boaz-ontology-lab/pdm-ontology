@@ -78,11 +78,16 @@ pdm-ontology/
 ├── db/                  스키마, 뷰, 권한 SQL (data/load.py가 실행)
 ├── data/                적재, 합성 데이터 스크립트 (원본 CSV는 data/raw/, git 제외)
 ├── scripts/             개발용 스크립트 (표기 규칙 검사 등)
+├── eval/                LLM 평가: 문항, 채점 스크립트
+│   ├── runners/         세 방식(S1, S2, S3) 공통 실행기와 도구
+│   └── results/         실행 결과 (JSONL)
 ├── tests/
 ├── docs/
-│   ├── conventions.md   표기 규칙
-│   ├── decisions.md     결정 기록
-│   └── diagrams/        다이어그램 원본과 PNG
+│   ├── conventions.md         표기 규칙
+│   ├── decisions.md           결정 기록
+│   ├── evaluation-plan.md     평가 계획
+│   ├── evaluation-results.md  평가 결과
+│   └── diagrams/              다이어그램 원본과 PNG
 └── .github/             PR, 이슈 템플릿, CI
 ```
 
@@ -137,3 +142,5 @@ make serve                      # make가 없으면 uv run uvicorn app.main:crea
 - [표기 규칙](docs/conventions.md): 이름, 코드 값, DB, API
 - [API 명세](docs/api.md): 공통 규칙, 조회 API, 액션 API, 감사 로그 API
 - [결정 기록](docs/decisions.md): 팀에서 정한 것과 아직 정하지 않은 것
+- [평가 계획](docs/evaluation-plan.md): LLM 질의응답 정확도(CQ)와 거버넌스 검증(GOV) 실험 설계
+- [평가 결과](docs/evaluation-results.md): 세 방식(S1, S2, S3)의 정확도와 권한 누출 비교
