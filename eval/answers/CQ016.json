@@ -1,0 +1,30 @@
+{
+  "type": "table",
+  "columns": [
+    "comp",
+    "count",
+    "lastReplacedAt"
+  ],
+  "value": [
+    {
+      "comp": "comp1",
+      "count": 6,
+      "lastReplacedAt": "2015-12-27T06:00:00"
+    },
+    {
+      "comp": "comp2",
+      "count": 8,
+      "lastReplacedAt": "2015-09-13T06:00:00"
+    },
+    {
+      "comp": "comp3",
+      "count": 8,
+      "lastReplacedAt": "2015-12-12T06:00:00"
+    },
+    {
+      "comp": "comp4",
+      "count": 9,
+      "lastReplacedAt": "2015-10-28T06:00:00"
+    }
+  ]
+}

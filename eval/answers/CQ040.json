@@ -1,0 +1,17 @@
+{
+  "type": "table",
+  "columns": [
+    "riskLevel",
+    "rule",
+    "comp",
+    "days"
+  ],
+  "value": [
+    {
+      "riskLevel": "MEDIUM",
+      "rule": "REPLACED_OVER_90_DAYS",
+      "comp": "comp3",
+      "days": 92
+    }
+  ]
+}

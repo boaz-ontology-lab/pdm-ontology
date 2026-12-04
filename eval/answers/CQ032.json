@@ -1,0 +1,41 @@
+{
+  "type": "table",
+  "columns": [
+    "machineId",
+    "comp",
+    "errorType",
+    "errorAt"
+  ],
+  "value": [
+    {
+      "machineId": 23,
+      "comp": "comp2",
+      "errorType": "error3",
+      "errorAt": "2015-12-31T20:00:00"
+    },
+    {
+      "machineId": 30,
+      "comp": "comp2",
+      "errorType": "error2",
+      "errorAt": "2016-01-01T05:00:00"
+    },
+    {
+      "machineId": 80,
+      "comp": "comp2",
+      "errorType": "error3",
+      "errorAt": "2015-12-31T15:00:00"
+    },
+    {
+      "machineId": 91,
+      "comp": "comp3",
+      "errorType": "error4",
+      "errorAt": "2015-12-31T18:00:00"
+    },
+    {
+      "machineId": 94,
+      "comp": "comp2",
+      "errorType": "error3",
+      "errorAt": "2015-12-31T23:00:00"
+    }
+  ]
+}

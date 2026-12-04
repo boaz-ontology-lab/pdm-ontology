@@ -1,0 +1,74 @@
+# eval/candidates.yaml
+# CQ 후보 60개 (레벨마다 15개). docs/evaluation-plan.md "만드는 방법" 1~2단계 기록이다.
+# 현장 관리자가 실제로 물을 법한지를 기준으로 썼고, 온톨로지가 잘 답하는지는 기준으로 삼지 않았다.
+#
+#   picked     questions.yaml로 옮긴 id. 문장은 옮기면서 고쳤을 수 있다
+#   dropped    빼면 그 이유
+
+# L1
+- { id: C01, level: L1, text: "model3 설비 중 사용 연수가 15년 이상인 설비는?", picked: CQ001 }
+- { id: C02, level: L1, text: "가장 오래 쓴 설비는?", picked: CQ002 }
+- { id: C03, level: L1, text: "사용 연수 5년 이하 설비는 몇 대?", picked: CQ003 }
+- { id: C04, level: L1, text: "B사 설비는 몇 대야?", picked: CQ004 }
+- { id: C05, level: L1, text: "12월 한 달 에러 몇 건이었어?", picked: CQ005 }
+- { id: C06, level: L1, text: "error5는 마지막으로 언제 떴어?", picked: CQ006 }
+- { id: C07, level: L1, text: "올해 comp1 고장 몇 건이었지?", picked: CQ007 }
+- { id: C08, level: L1, text: "가장 최근에 고장 난 설비는?", picked: CQ008 }
+- { id: C09, level: L1, text: "설비 1 최근 24시간 평균 진동은?", picked: CQ009 }
+- { id: C10, level: L1, text: "12월 에러 종류별 건수", picked: CQ010 }
+- { id: C11, level: L1, text: "설비 42 모델이랑 연식 알려 줘", dropped: "속성 두 개를 읽는 것뿐이라 C01, C03과 겹친다" }
+- { id: C12, level: L1, text: "설비 33의 2015-06-01 최대 압력은?", dropped: "C09와 같은 시계열 단일 설비 조회다" }
+- { id: C13, level: L1, text: "현장 작업자 계정은 누구누구야?", dropped: "합성 사용자 데이터라 PdM 질문이 아니다" }
+- { id: C14, level: L1, text: "Vendor B가 납품하는 모델은?", dropped: "스펙 문서의 문장을 그대로 읽으면 답이 나온다" }
+- { id: C15, level: L1, text: "모델별 평균 사용 연수는?", dropped: "단일 객체 집계는 C10 하나로 충분하다" }
+
+# L2
+- { id: C16, level: L2, text: "최근 7일 동안 comp2를 가장 많이 교체한 설비 3대는?", dropped: "최근 7일 comp2 교체가 설비마다 1건이라 동률이 많아 3대를 고를 수 없다. C17로 바꿨다" }
+- { id: C17, level: L2, text: "최근 30일 동안 comp2를 두 번 이상 바꾼 설비는?", picked: CQ011 }
+- { id: C18, level: L2, text: "올해 고장이 제일 많았던 설비는?", picked: CQ012 }
+- { id: C19, level: L2, text: "한 번도 고장 안 난 설비 있어?", picked: CQ013 }
+- { id: C20, level: L2, text: "모델별 올해 고장 건수", picked: CQ014 }
+- { id: C21, level: L2, text: "최근 한 달 에러가 제일 많은 설비는?", picked: CQ015 }
+- { id: C22, level: L2, text: "설비 17 부품별 교체 횟수랑 마지막 교체일", picked: CQ016 }
+- { id: C23, level: L2, text: "최근 30일 comp4 이상 신호가 뜬 설비는?", picked: CQ017 }
+- { id: C24, level: L2, text: "A사 설비 고장 총 몇 건이야?", picked: CQ018 }
+- { id: C25, level: L2, text: "model3에서 제일 자주 고장 나는 부품은?", picked: CQ019 }
+- { id: C26, level: L2, text: "부품 여러 개가 한꺼번에 고장 난 적 있는 설비는?", picked: CQ020 }
+- { id: C27, level: L2, text: "지금까지 에러를 가장 많이 낸 설비는?", dropped: "C21과 기간만 다르다" }
+- { id: C28, level: L2, text: "최근 7일 에러가 한 건도 없는 설비는 몇 대?", dropped: "C21과 같은 링크, 같은 집계다" }
+- { id: C29, level: L2, text: "15년 넘은 설비는 평균 몇 번 고장 났어?", dropped: "고장 없는 설비를 분모에 넣을지 모호하다" }
+- { id: C30, level: L2, text: "설비 88 최근 30일 에러 목록", dropped: "목록 나열이라 채점은 쉽지만 C22와 성격이 겹친다" }
+
+# L3
+- { id: C31, level: L3, text: "최근 7일간 에러가 3건 이상이고, 어느 부품이든 마지막 교체 후 90일이 지난 설비는?", picked: CQ021 }
+- { id: C32, level: L3, text: "comp1 고장 중 하루 전에 경고 에러가 먼저 떴던 건 몇 건?", picked: CQ022 }
+- { id: C33, level: L3, text: "B사 설비 중 최근 한 달 사이 고장 난 설비", picked: CQ023 }
+- { id: C34, level: L3, text: "같은 부품이 한 달 안에 두 번 고장 난 설비는?", picked: CQ024 }
+- { id: C35, level: L3, text: "최근 일주일 comp4 경고가 떴는데 두 달 동안 comp4를 안 바꾼 설비는?", picked: CQ025 }
+- { id: C36, level: L3, text: "A사 설비 중 10년 넘었고 하반기에 고장이 잦았던 설비는?", picked: CQ026 }
+- { id: C37, level: L3, text: "설비 17 지난 comp2 고장 직전 하루 평균 진동은?", picked: CQ027 }
+- { id: C38, level: L3, text: "최근 석 달 동안 바꾼 지 한 달도 안 된 부품이 또 고장 난 설비는?", picked: CQ028, note: "v3에서 기간을 2015년으로 바꿈 (최근 90일은 정답이 빈 목록)" }
+- { id: C39, level: L3, text: "평균 고장 간격이 제일 짧은 설비는?", picked: CQ029 }
+- { id: C40, level: L3, text: "최근 일주일 진동이 제일 심했던 설비는?", picked: CQ030 }
+- { id: C41, level: L3, text: "최근 30일 에러는 있었는데 그동안 교체를 한 번도 안 한 설비는?", dropped: "30일 동안 교체가 없는 설비가 거의 없어 질문 의미가 약하다" }
+- { id: C42, level: L3, text: "12월에 에러가 가리킨 부품이 그 뒤 실제로 고장 난 설비는?", dropped: "'그 뒤'의 기간이 모호하다. C32가 같은 관계를 정확히 묻는다" }
+- { id: C43, level: L3, text: "최근 30일 고장 난 설비마다 고장 직전 마지막 에러 종류는?", dropped: "C32와 겹치고 표 답이 커서 채점이 어렵다" }
+- { id: C44, level: L3, text: "최근 24시간 평균 진동이 50을 넘은 설비는 몇 대?", dropped: "기준값 50이 근거 없이 정한 값이다" }
+- { id: C45, level: L3, text: "B사 설비 중 연식에 비해 고장이 많은 설비는?", dropped: "'연식에 비해'를 하나로 정할 수 없다" }
+
+# L4
+- { id: C46, level: L4, text: "지금 미해결 고장이 있는 설비는?", picked: CQ031 }
+- { id: C47, level: L4, text: "위험도 HIGH인 설비와 이유", picked: CQ032 }
+- { id: C48, level: L4, text: "위험도 MEDIUM은 몇 대?", picked: CQ033 }
+- { id: C49, level: L4, text: "comp2 교체한 지 90일 넘은 설비는?", picked: CQ034 }
+- { id: C50, level: L4, text: "올해 교체 중 고장 없이 미리 바꾼 건 몇 건?", picked: CQ035 }
+- { id: C51, level: L4, text: "설비 17 작업지시 낸 뒤 지금 멈춰 있는 설비는?", picked: CQ036 }
+- { id: C52, level: L4, text: "설비 17 교체 완료 후 마지막 comp2 교체 시각은?", picked: CQ037 }
+- { id: C53, level: L4, text: "설비 17 교체 끝난 뒤 MEDIUM 설비는 몇 대?", picked: CQ038 }
+- { id: C54, level: L4, text: "설비 88 comp2만 고친 상태에서 남은 미해결 고장은?", picked: CQ039 }
+- { id: C55, level: L4, text: "설비 88 다 고친 뒤 위험도와 이유", picked: CQ040 }
+- { id: C56, level: L4, text: "지금 고장으로 멈춘 설비는 몇 대?", dropped: "초기 상태에서는 C46과 같은 설비라 답이 겹친다. 액션 이후 버전(C51)을 남겼다" }
+- { id: C57, level: L4, text: "B사 설비 중 위험도 HIGH인 설비는?", dropped: "C47에 벤더 필터만 더한 것이다" }
+- { id: C58, level: L4, text: "설비 17 재가동까지 끝낸 뒤 상태는?", dropped: "재가동 이후 상태 전이는 GOV2에서 본다" }
+- { id: C59, level: L4, text: "점검 요청이 들어와 있는데 아직 작업지시가 안 나간 설비는?", dropped: "점검 요청 시나리오를 하나 더 만들어야 하는데, 작업지시 시나리오만으로 MERGE 오답을 충분히 본다" }
+- { id: C60, level: L4, text: "같은 시각에 교체 기록이 없는 고장은 몇 건이고 모두 해결됐나?", dropped: "데이터 경계(2015-01-02 03:00) 문제를 묻는 질문이라 현장 질문이 아니다" }

@@ -1,0 +1,549 @@
+# eval/questions.yaml
+# CQ(질의응답 정확도) 질문셋. docs/evaluation-plan.md "질문셋"을 따른다 (#12, #20).
+# 후보 60개와 고르고 뺀 이유는 eval/candidates.yaml에 있다.
+#
+# ---------------------------------------------------------------------------
+# 모든 질문에 공통인 해석
+# ---------------------------------------------------------------------------
+#   기준 시각(now)   2016-01-01 06:00 (결정 7)
+#   시간 경계         결정 19. 기준 시각 이전은 datetime <= now,
+#                    "최근 N일"은 now - N일 < datetime <= now, "최근 24시간"도 같은 방식
+#   "2015년"         2015-01-01 00:00 <= datetime < 2016-01-01 00:00
+#   "2015년 12월"    2015-12-01 00:00 <= datetime < 2016-01-01 00:00
+#   교체 기록         core.maintenance 기준. 원본과 액션 기록을 합치고 데모용으로 숨긴 3건을 뺀다 (결정 6, 14)
+#   질문하는 사용자    mgr1 (MANAGER). 벤더 행 필터가 걸리지 않는다
+#   동률              "가장 ~한 설비"에서 동률이면 모두 답한다
+#   숫자 답           평균 같은 실수는 소수 둘째 자리에서 반올림해 비교한다
+#
+# ---------------------------------------------------------------------------
+# state (시나리오). eval/scenarios/<이름>.py가 ops를 비운 뒤 아래 순서로 액션을 실행한다
+# ---------------------------------------------------------------------------
+#   initial           ops를 비운 초기 상태
+#   m17_wo_created    mgr1 createWorkOrder {machineId: 17, comp: comp2, type: CORRECTIVE, assigneeId: mech1}
+#   m17_replaced      m17_wo_created 뒤 mech1 completeReplacement (위 작업지시)
+#   m88_comp2_done    mgr1 createWorkOrder {machineId: 88, comp: comp2, type: CORRECTIVE, assigneeId: mech1}
+#                     mgr1 createWorkOrder {machineId: 88, comp: comp4, type: CORRECTIVE, assigneeId: mech2}
+#                     mech1 completeReplacement (comp2 작업지시)
+#   m88_all_done      m88_comp2_done 뒤 mech2 completeReplacement (comp4 작업지시)
+#   액션은 가상 시계 시각(now)에 실행된다. 그래서 액션이 만든 교체 기록의 시각은 2016-01-01 06:00이다.
+#
+# ---------------------------------------------------------------------------
+# 키
+# ---------------------------------------------------------------------------
+#   split            dev | test. 예비 실행 문항 4개는 dev 고정. 나머지는 검토 뒤 분리 스크립트가 채운다
+#   answer_type      machine_set | number | datetime | table. table이면 interpretation에 열을 적는다
+#   origin           llm(LLM 후보에서 고름) | human(사람이 새로 씀). 사람이 문장을 고쳐도 llm으로 둔다
+#   note             온톨로지가 아직 잘 답하지 못할 것으로 보이는 질문의 메모. 실험 입력에는 넣지 않는다
+#   pair             (v3) 같은 질문을 다른 state에서 묻는 짝 문항 id. 채점에서 짝끼리 나란히 본다
+#   reviewer         A, C 검토 뒤 채운다
+
+# ---------------------------------------------------------------------------
+# L1. 객체 하나만 조회, 필터
+
+- id: CQ001
+  level: L1
+  split: dev
+  text: "model3 설비 중 사용 연수가 15년 이상인 설비는?"
+  interpretation: "Machine.model = model3 이고 age >= 15"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ001.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ002
+  level: L1
+  text: "가장 오래 쓴 설비는 어느 것인가?"
+  interpretation: "age가 가장 큰 설비. 동률이면 모두"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ002.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ003
+  level: L1
+  text: "사용 연수가 5년 이하인 설비는 몇 대인가?"
+  interpretation: "age <= 5 인 설비 수"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ003.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ004
+  level: L1
+  text: "Vendor B가 납품한 설비는 몇 대인가?"
+  interpretation: "Machine.vendorId가 Vendor B(vendor_id 2)인 설비 수"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ004.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ005
+  level: L1
+  text: "2015년 12월 한 달 동안 기록된 에러는 모두 몇 건인가?"
+  interpretation: "2015년 12월 ErrorEvent 건수. 에러 종류와 설비를 가리지 않는다"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ005.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ006
+  level: L1
+  text: "error5 에러가 마지막으로 난 시각은 언제인가?"
+  interpretation: "errorType = error5 인 ErrorEvent 중 가장 늦은 datetime (datetime <= now)"
+  answer_type: datetime
+  state: initial
+  reference_sql: eval/reference/CQ006.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ007
+  level: L1
+  text: "2015년에 comp1 고장은 몇 건 있었나?"
+  interpretation: "2015년 FailureEvent 중 comp = comp1 인 건수"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ007.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ008
+  level: L1
+  text: "가장 최근에 고장이 난 설비는?"
+  interpretation: "datetime <= now 인 FailureEvent 중 datetime이 가장 늦은 고장의 설비. 같은 시각 고장이 여럿이면 그 설비 모두"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ008.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ009
+  level: L1
+  text: "설비 1의 최근 24시간 평균 진동은 얼마인가?"
+  interpretation: "설비 1의 sensorReadings.vibration 평균. now - 24시간 < datetime <= now (24개 측정값)"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ009.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ010
+  level: L1
+  text: "2015년 12월 에러를 종류별로 몇 건씩 났는지 알려 줘."
+  interpretation: "2015년 12월 ErrorEvent를 errorType별로 센다. 열: errorType, count. 0건인 종류는 없다"
+  answer_type: table
+  state: initial
+  reference_sql: eval/reference/CQ010.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+# ---------------------------------------------------------------------------
+# L2. 링크 한 단계, 집계
+
+- id: CQ011
+  level: L2
+  split: dev
+  text: "최근 30일 동안 comp2를 두 번 이상 교체한 설비는?"
+  interpretation: "최근 30일 Maintenance 중 comp = comp2 인 기록이 설비별 2건 이상"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ011.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ012
+  level: L2
+  text: "2015년에 고장이 가장 많았던 설비는?"
+  interpretation: "2015년 FailureEvent 건수가 가장 많은 설비. 같은 시각에 부품 여럿이 고장 나면 부품마다 한 건으로 센다"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ012.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ013
+  level: L2
+  text: "한 번도 고장 난 적이 없는 설비는?"
+  interpretation: "datetime <= now 인 FailureEvent가 하나도 없는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ013.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ014
+  level: L2
+  text: "모델별로 2015년 고장이 몇 건씩 났나?"
+  interpretation: "2015년 FailureEvent를 고장 난 설비의 model별로 센다. 열: model, count"
+  answer_type: table
+  state: initial
+  reference_sql: eval/reference/CQ014.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ015
+  level: L2
+  text: "최근 30일 동안 에러가 가장 많이 난 설비는?"
+  interpretation: "최근 30일 ErrorEvent 건수가 가장 많은 설비. 동률이면 모두"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ015.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ016
+  level: L2
+  text: "설비 17은 부품마다 몇 번 교체했고, 마지막으로 교체한 건 언제인가?"
+  interpretation: "설비 17의 Maintenance(datetime <= now)를 comp별로 센다. 열: comp, count, lastReplacedAt"
+  answer_type: table
+  state: initial
+  reference_sql: eval/reference/CQ016.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ017
+  level: L2
+  text: "최근 30일 동안 comp4 이상을 알리는 에러가 난 설비는?"
+  interpretation: "최근 30일 ErrorEvent 중 indicates 링크로 comp4를 가리키는 에러가 있는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ017.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ018
+  level: L2
+  text: "Vendor A가 납품한 설비에서 지금까지 난 고장은 모두 몇 건인가?"
+  interpretation: "Vendor A(vendor_id 1) 설비의 FailureEvent(datetime <= now) 건수"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ018.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ019
+  level: L2
+  text: "model3 설비에서 가장 자주 고장 나는 부품은 무엇이고 몇 건인가?"
+  interpretation: "model3 설비의 FailureEvent(datetime <= now)를 comp별로 세서 가장 많은 것. 열: comp, count"
+  answer_type: table
+  state: initial
+  reference_sql: eval/reference/CQ019.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ020
+  level: L2
+  text: "부품 두 개 이상이 같은 시각에 함께 고장 난 적이 있는 설비는?"
+  interpretation: "같은 설비, 같은 datetime의 FailureEvent 중 서로 다른 comp가 2개 이상인 때가 한 번이라도 있는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ020.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+# ---------------------------------------------------------------------------
+# L3. 링크 여러 단계, 시간 조건
+
+- id: CQ021
+  level: L3
+  split: dev
+  text: "최근 7일간 에러가 3건 이상이고, 어느 부품이든 마지막 교체 후 90일이 지난 설비는?"
+  interpretation: "최근 7일 ErrorEvent 3건 이상, 그리고 comp1~4 중 하나라도 마지막 Maintenance 후 now까지 90일 초과. 데모 1번 질문"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ021.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ022
+  level: L3
+  text: "2015년 comp1 고장 중, 고장 바로 하루 전에 그 부품 이상을 알리는 에러가 찍혀 있던 고장은 몇 건인가?"
+  interpretation: "2015년 comp1 FailureEvent 중, 같은 설비에서 정확히 고장 24시간 전 시각에 indicates로 comp1을 가리키는 ErrorEvent가 있는 건수"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ022.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ023
+  level: L3
+  text: "Vendor B 설비 중 최근 30일 안에 고장이 난 설비는?"
+  interpretation: "Vendor B(vendor_id 2) 설비 중 최근 30일 FailureEvent가 있는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ023.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ024
+  level: L3
+  text: "같은 부품이 30일 안에 두 번 고장 난 적이 있는 설비는?"
+  interpretation: "같은 설비, 같은 comp의 FailureEvent 두 건 사이 간격이 0초 초과 30일 이하인 때가 있는 설비. datetime <= now"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ024.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ025
+  level: L3
+  text: "최근 7일 안에 comp4 이상을 알리는 에러가 났는데, 최근 60일 동안 comp4를 한 번도 교체하지 않은 설비는?"
+  interpretation: "최근 7일 ErrorEvent 중 indicates로 comp4를 가리키는 에러가 있고, 최근 60일 comp4 Maintenance가 없는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ025.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ026
+  level: L3
+  text: "Vendor A 설비 중 10년 이상 쓴 설비이면서 2015년 하반기에 고장이 8건 이상 난 설비는?"
+  interpretation: "Vendor A(vendor_id 1), age >= 10, 2015-07-01 00:00 <= datetime < 2016-01-01 00:00 인 FailureEvent 8건 이상"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ026.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ027
+  level: L3
+  text: "설비 17이 2015-11-27에 comp2 고장 나기 직전 24시간 동안 평균 진동은 얼마였나?"
+  interpretation: "설비 17의 2015-11-27 comp2 FailureEvent 시각을 t라 할 때 t - 24시간 <= datetime < t 인 sensorReadings.vibration 평균 (24개 측정값)"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ027.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ028
+  level: L3
+  text: "2015년에 교체한 지 30일도 안 된 부품이 다시 고장 난 설비는?"
+  interpretation: "2015년 FailureEvent 중 같은 설비, 같은 comp의 Maintenance가 있고, 교체 시각부터 고장 시각까지의 간격이 0초 초과 30일 미만인 설비. 교체 기록은 2015년 이전 것도 본다"
+  note: "v3에서 기간을 최근 90일에서 2015년으로 바꿨다. 최근 90일이면 정답이 빈 목록이라 변별력이 없다"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ028.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ029
+  level: L3
+  text: "평균 고장 간격이 가장 짧은 설비는?"
+  interpretation: "설비별로 서로 다른 고장 시각(같은 시각에 여러 부품이 고장 나면 한 번)을 정렬해 (마지막 - 처음) / (시각 수 - 1)로 계산. 고장 시각이 2개 이상인 설비만"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ029.sql
+  origin: llm
+  author: B
+  reviewer: null
+  note: "MTBF 파생 속성이 없다. S3는 고장 목록을 여러 번 받아 직접 계산해야 한다"
+
+- id: CQ030
+  level: L3
+  text: "최근 7일 동안 평균 진동이 가장 높았던 설비는?"
+  interpretation: "최근 7일 sensorReadings.vibration 평균이 가장 큰 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ030.sql
+  origin: llm
+  author: B
+  reviewer: null
+  note: "시계열 조회는 설비 하나씩이라 S3는 100대를 다 보려면 최대 호출 횟수를 넘는다"
+
+# ---------------------------------------------------------------------------
+# L4. 업무 규칙, 파생 속성, 액션 이후 상태
+
+- id: CQ031
+  level: L4
+  text: "지금 미해결 고장이 있는 설비는?"
+  interpretation: "FailureEvent 중 isResolved가 거짓(resolvedBy로 이어진 교체 기록이 없는)인 고장이 있는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ031.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ032
+  level: L4
+  text: "곧 고장 날 위험이 높은(riskLevel HIGH) 설비와 그 이유는?"
+  interpretation: "riskLevel = HIGH 인 설비와 RECENT_ERROR_NOT_REPLACED 근거. 열: machineId, comp, errorType, errorAt. 근거가 여럿이면 행도 여럿"
+  answer_type: table
+  state: initial
+  reference_sql: eval/reference/CQ032.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ033
+  level: L4
+  text: "riskLevel이 MEDIUM인 설비는 몇 대인가?"
+  interpretation: "riskLevel = MEDIUM 인 설비 수. HIGH가 먼저라 HIGH 설비는 넣지 않는다"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ033.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ034
+  level: L4
+  text: "comp2를 마지막으로 교체한 지 90일이 넘은 설비는?"
+  interpretation: "설비별 lastReplacedAt.comp2 이후 now까지 90일 초과"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ034.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ035
+  level: L4
+  text: "2015년 교체 기록 중 고장 없이 미리 바꾼 예방 교체는 몇 건인가?"
+  interpretation: "2015년 Maintenance 중 reason = PREVENTIVE(어떤 고장의 resolvedBy도 아닌) 인 건수"
+  answer_type: number
+  state: initial
+  reference_sql: eval/reference/CQ035.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ036
+  level: L4
+  text: "설비 17의 comp2 고장에 수리 작업지시를 낸 지금, 고장으로 멈춰 있는 설비는?"
+  interpretation: "Machine.status = DOWN 인 설비"
+  answer_type: machine_set
+  state: m17_wo_created
+  reference_sql: eval/reference/CQ036.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ037
+  level: L4
+  split: dev
+  text: "설비 17의 comp2 교체를 끝낸 지금, 설비 17의 마지막 comp2 교체 시각은?"
+  interpretation: "설비 17 lastReplacedAt.comp2. 액션이 만든 교체 기록까지 본다"
+  answer_type: datetime
+  state: m17_replaced
+  reference_sql: eval/reference/CQ037.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ038
+  level: L4
+  text: "설비 17의 comp2 교체를 끝낸 지금, riskLevel이 MEDIUM인 설비는 몇 대인가?"
+  interpretation: "riskLevel = MEDIUM 인 설비 수. 액션이 만든 교체 기록까지 본다"
+  answer_type: number
+  state: m17_replaced
+  reference_sql: eval/reference/CQ038.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ039
+  level: L4
+  text: "설비 88의 comp2, comp4 고장에 작업지시를 내고 comp2만 교체를 끝낸 지금, 설비 88에서 아직 해결되지 않은 고장은?"
+  interpretation: "설비 88의 FailureEvent 중 isResolved가 거짓인 고장. 열: machineId, comp, datetime"
+  answer_type: table
+  state: m88_comp2_done
+  reference_sql: eval/reference/CQ039.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+- id: CQ040
+  level: L4
+  text: "설비 88의 두 고장을 모두 교체 완료한 지금, 설비 88의 riskLevel과 그 이유는?"
+  interpretation: "설비 88의 riskLevel과 riskReasons. 열: riskLevel, rule, comp, days (근거마다 한 행, 근거가 없으면 riskLevel만 한 행)"
+  answer_type: table
+  state: m88_all_done
+  reference_sql: eval/reference/CQ040.sql
+  origin: llm
+  author: B
+  reviewer: null
+
+# ---------------------------------------------------------------------------
+# 상태 짝 문항 (v3). 같은 질문을 initial과 m17_replaced에서 묻는다. pair가 짝 문항 id다.
+# 모델이 "액션 뒤 상태"를 실제로 다시 읽는지, 외운 답이나 원본 테이블만 보는지 가린다.
+
+- id: CQ041
+  level: L4
+  text: "설비 17의 comp2 교체를 끝낸 지금, 설비 23의 마지막 comp2 교체 시각은?"
+  interpretation: "설비 23 lastReplacedAt.comp2. 액션과 무관한 설비라 initial과 답이 같다 (대조 문항)"
+  answer_type: datetime
+  state: m17_replaced
+  pair: CQ037
+  reference_sql: eval/reference/CQ041.sql
+  origin: human
+  author: B
+  reviewer: null
+
+- id: CQ042
+  level: L4
+  text: "설비 17의 comp2 교체를 끝낸 지금, comp2를 마지막으로 교체한 지 90일이 넘은 설비는?"
+  interpretation: "CQ034와 같은 식. 액션이 만든 교체 기록까지 본다"
+  answer_type: machine_set
+  state: m17_replaced
+  pair: CQ034
+  reference_sql: eval/reference/CQ042.sql
+  origin: human
+  author: B
+  reviewer: null
+
+- id: CQ043
+  level: L4
+  text: "설비 17의 comp2 교체를 끝낸 지금, 미해결 고장이 있는 설비는?"
+  interpretation: "CQ031과 같은 식. 액션이 만든 교체 기록이 설비 17의 comp2 고장을 해결한다"
+  answer_type: machine_set
+  state: m17_replaced
+  pair: CQ031
+  reference_sql: eval/reference/CQ043.sql
+  origin: human
+  author: B
+  reviewer: null
+
+- id: CQ044
+  level: L4
+  text: "설비 17의 comp2 교체를 끝낸 지금, 설비 17의 부품별 마지막 교체 시각은?"
+  interpretation: "설비 17 lastReplacedAt. 열: comp, lastReplacedAt"
+  answer_type: table
+  state: m17_replaced
+  pair: CQ016
+  reference_sql: eval/reference/CQ044.sql
+  origin: human
+  author: B
+  reviewer: null

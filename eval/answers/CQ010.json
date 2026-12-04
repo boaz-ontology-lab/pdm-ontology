@@ -1,0 +1,29 @@
+{
+  "type": "table",
+  "columns": [
+    "errorType",
+    "count"
+  ],
+  "value": [
+    {
+      "errorType": "error1",
+      "count": 76
+    },
+    {
+      "errorType": "error2",
+      "count": 87
+    },
+    {
+      "errorType": "error3",
+      "count": 67
+    },
+    {
+      "errorType": "error4",
+      "count": 68
+    },
+    {
+      "errorType": "error5",
+      "count": 24
+    }
+  ]
+}
