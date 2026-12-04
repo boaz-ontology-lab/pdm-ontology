@@ -1,0 +1,13 @@
+{
+  "type": "table",
+  "columns": [
+    "comp",
+    "count"
+  ],
+  "value": [
+    {
+      "comp": "comp2",
+      "count": 89
+    }
+  ]
+}

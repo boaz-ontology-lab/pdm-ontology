@@ -1,0 +1,25 @@
+{
+  "type": "table",
+  "columns": [
+    "comp",
+    "lastReplacedAt"
+  ],
+  "value": [
+    {
+      "comp": "comp1",
+      "lastReplacedAt": "2015-12-27T06:00:00"
+    },
+    {
+      "comp": "comp2",
+      "lastReplacedAt": "2016-01-01T06:00:00"
+    },
+    {
+      "comp": "comp3",
+      "lastReplacedAt": "2015-12-12T06:00:00"
+    },
+    {
+      "comp": "comp4",
+      "lastReplacedAt": "2015-10-28T06:00:00"
+    }
+  ]
+}
