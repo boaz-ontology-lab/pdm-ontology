@@ -132,7 +132,8 @@ make serve                      # make가 없으면 uv run uvicorn app.main:crea
 ```
 
 - API 문서와 시험 호출: http://localhost:8000/docs. 실행자는 `X-User-Id` 헤더로 보낸다 (`fw1`, `mech1`, `mgr1`, `venA` 등)
-- 데모 콘솔: http://localhost:8000/demo. 데모 1, 2, 3의 요청을 장면별 버튼으로 보내고 응답, 상태 변화, 감사 로그를 보여 준다
+- 데모 화면: http://localhost:8000/demo. 설비 현황, 설비 상세, 작업지시, 점검 요청, 감사 로그, 협력사 포털을 실제 설비보전 시스템처럼 보여 준다. 오른쪽 위에서 사용자를 바꾸면 X-User-Id만 바뀌고, 허용과 거부는 서버가 정한다
+- 이전 데모 콘솔: http://localhost:8000/demo/legacy. 데모 1, 2, 3의 요청을 장면별 버튼으로 보낸다
 - 연결 설정은 `app/db.py`를 따른다 (환경 변수, `infra/.env`, 기본값 순)
 - 요청마다 DB 연결을 하나 열고 닫는다. 조회 정책(`ontology/policies.yaml`)은 서버를 띄울 때 읽고, 틀렸으면 서버가 뜨지 않는다
 - 액션은 `ops` 스키마에만 쓴다. 데모를 처음부터 다시 하려면 `data/load.py`를 다시 실행한다

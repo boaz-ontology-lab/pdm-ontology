@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PdM 설비보전</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=Fira+Code:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/demo/assets/app.css">
+</head>
+<body>
+<a class="skip" href="#view">본문으로 건너뛰기</a>
+<header class="topbar">
+  <a class="brand" href="#/">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+    <span id="brand-name">PdM 설비보전</span>
+  </a>
+  <span class="site" id="site-name">1공장 · 가공 라인 A</span>
+  <span class="spacer"></span>
+  <span class="clock">기준 시각 <b>2016-01-01 06:00</b></span>
+  <div class="user">
+    <label for="user-select" class="sr-only">사용자</label>
+    <select id="user-select"></select>
+  </div>
+</header>
+<div class="shell">
+  <nav class="sidebar" id="nav" aria-label="주 메뉴"></nav>
+  <main id="view" tabindex="-1"></main>
+</div>
+<div id="dialog-root"></div>
+<script type="module" src="/demo/assets/app.js"></script>
+</body>
+</html>
