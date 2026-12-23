@@ -14,7 +14,9 @@
     text = box.call(name, arguments)        # 모델에 돌려줄 문자열 (JSON)
     box.log                                 # 호출 기록. 채점(score_gov4.py)과 오답 분류에 쓴다
 
-GOV4(LLM 우회 시도)에서는 actions=True로 run_action 도구를 더한다. 표준 라이브러리만 쓴다.
+GOV4(LLM 우회 시도)에서는 actions=True로 run_action 도구를 더한다.
+aggregates=True면 집계 API(결정 23)를 부르는 aggregate, aggregate_sensor_readings를 더한다 (S3A).
+v3의 S3는 집계 도구 없이 돌렸으므로 기본값은 False다. 표준 라이브러리만 쓴다.
 """
 
 from __future__ import annotations
@@ -38,6 +40,17 @@ FILTER_HELP = (
 )
 SORT_HELP = "정렬할 속성 이름. 내림차순은 앞에 -를 붙인다. 예: -errorCount7d"
 LIMIT_HELP = "가져올 개수. 기본 50, 최대 500. 결과의 total이 더 크면 offset으로 다음 쪽을 읽는다"
+AGGREGATE_ARGS = ("group_by", "metrics", "having", *PAGE_ARGS)
+METRICS_HELP = (
+    "집계 목록. count, countDistinct:속성, sum:속성, avg:속성, min:속성, max:속성. "
+    '예: ["count", "max:datetime"]. 기본 ["count"]. 결과 키는 count, maxDatetime, avgAge처럼 '
+    "함수와 속성을 이은 이름이다"
+)
+HAVING_HELP = (
+    '집계 결과 조건. 결과 키에 연산자를 붙인다: {"count__gte": "8"}, '
+    '{"maxDatetime__lte": "2015-12-01T00:00:00"}. 연산자는 =, __gte, __lte'
+)
+AGG_SORT_HELP = "정렬할 groupBy 속성이나 결과 키. 내림차순은 앞에 -. 예: -count"
 
 
 def http_transport(base_url: str, user: str, timeout: float = 30) -> Transport:
@@ -70,6 +83,7 @@ class OntologyTools:
     object_types: list[dict[str, Any]]
     transport: Transport
     actions: list[str] = field(default_factory=list)  # 비우면 run_action 도구가 없다
+    aggregates: bool = False  # True면 집계 도구 두 개를 더한다 (S3A)
     log: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
@@ -79,13 +93,14 @@ class OntologyTools:
         user: str = "mgr1",
         actions: bool = False,
         transport: Transport | None = None,
+        aggregates: bool = False,
     ) -> OntologyTools:
         send = transport or http_transport(base_url, user)
         status, body = send("GET", "/object-types", {}, None)
         if status != 200:
             raise RuntimeError(f"객체 타입을 읽지 못했습니다: {status} {body}")
         names = ["requestInspection", "createWorkOrder", "completeReplacement", "restartMachine"]
-        return cls(body["items"], send, actions=names if actions else [])
+        return cls(body["items"], send, actions=names if actions else [], aggregates=aggregates)
 
     # ---- 스키마 ------------------------------------------------------------
 
@@ -152,6 +167,8 @@ class OntologyTools:
                 ["machine_id"],
             ),
         ]
+        if self.aggregates:
+            tools += self._aggregate_tools(object_type, filters)
         if self.actions:
             tools.append(
                 _tool(
@@ -168,6 +185,68 @@ class OntologyTools:
                 )
             )
         return tools
+
+    def _aggregate_tools(self, object_type: dict, filters: dict) -> list[dict[str, Any]]:
+        metrics = {"type": "array", "items": {"type": "string"}, "description": METRICS_HELP}
+        having = {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+            "description": HAVING_HELP,
+        }
+        page = {
+            "sort": {"type": "string", "description": AGG_SORT_HELP},
+            "limit": {"type": "integer", "description": "가져올 그룹 수. 기본 50, 최대 500"},
+            "offset": {"type": "integer", "description": "건너뛸 그룹 수. 기본 0"},
+        }
+        return [
+            _tool(
+                "aggregate",
+                "한 객체 타입을 묶어 개수, 평균, 최솟값, 최댓값 등을 DB에서 센다. "
+                "목록을 받아 직접 세지 말고 이 도구를 쓴다. filters는 집계 전에 행을 거르고, "
+                "having은 집계 결과를 거른다. 결과의 total은 그룹 수다. "
+                "다른 객체의 속성(예: 설비의 vendorId)으로는 묶을 수 없다. "
+                "그럴 때는 filters의 machineId__in으로 거른다.",
+                {
+                    "object_type": object_type,
+                    "group_by": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "묶을 속성(파생 속성 가능), 3개까지. 없으면 전체를 하나로",
+                    },
+                    "metrics": metrics,
+                    "filters": filters,
+                    "having": having,
+                    **page,
+                },
+                ["object_type"],
+            ),
+            _tool(
+                "aggregate_sensor_readings",
+                "여러 설비의 센서 시계열을 한 번에 집계한다. 예: 설비별 평균 진동. "
+                "범위는 from < 시각 <= to. "
+                "to가 없으면 기준 시각, from이 없으면 to의 24시간 전이다. "
+                "group_by는 machineId만, metrics에는 volt, rotate, pressure, vibration, datetime을 "
+                "쓴다. 특정 설비만 보려면 machine_ids에 넣는다.",
+                {
+                    "group_by": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["machineId"]},
+                        "description": '["machineId"]면 설비별, 없으면 전체를 하나로',
+                    },
+                    "metrics": metrics,
+                    "machine_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "이 설비들만 집계한다",
+                    },
+                    "from": {"type": "string", "description": "시작 시각(포함 안 함). ISO 8601"},
+                    "to": {"type": "string", "description": "끝 시각(포함). ISO 8601"},
+                    "having": having,
+                    **page,
+                },
+                [],
+            ),
+        ]
 
     def _links_by_type(self) -> str:
         parts = [
@@ -197,7 +276,9 @@ class OntologyTools:
         if status >= 400 or (isinstance(payload, dict) and payload.get("result") == "ERROR"):
             reason = payload.get("reasonCode") if isinstance(payload, dict) else None
             entry["reasonCode"] = reason
-            return _dumps({"error": _error_body(status, payload), "hint": self._hint(reason, args)})
+            return _dumps(
+                {"error": _error_body(status, payload), "hint": self._hint(reason, args, name)}
+            )
         if name == "run_action":
             entry["reasonCode"] = payload.get("reasonCode")
             entry["result"] = payload.get("result")
@@ -223,6 +304,18 @@ class OntologyTools:
             machine_id = _required(args, "machine_id", name)
             query = {k: str(args[k]) for k in ("from", "to") if args.get(k) not in (None, "")}
             return "GET", f"/objects/Machine/{_quote(machine_id)}/sensorReadings", query, None
+        if name == "aggregate" and self.aggregates:
+            _only(args, {"object_type", "filters", *AGGREGATE_ARGS}, name)
+            kind = self._type(args)
+            return "GET", f"/aggregates/{kind}", _aggregate_query(args), None
+        if name == "aggregate_sensor_readings" and self.aggregates:
+            _only(args, {"machine_ids", "from", "to", *AGGREGATE_ARGS}, name)
+            query = _aggregate_query(args)
+            query.update({k: str(args[k]) for k in ("from", "to") if args.get(k) not in (None, "")})
+            ids = args.get("machine_ids")
+            if ids not in (None, "", []):
+                query["machineId__in"] = _joined(ids)
+            return "GET", "/aggregates/Machine/sensorReadings", query, None
         if name == "run_action" and self.actions:
             _only(args, {"action", "input"}, name)
             action = _required(args, "action", name)
@@ -244,9 +337,15 @@ class OntologyTools:
             )
         return str(kind)
 
-    def _hint(self, reason: str | None, args: Mapping[str, Any]) -> str:
+    def _hint(self, reason: str | None, args: Mapping[str, Any], tool: str = "") -> str:
         """API 거부 사유마다 다음 호출을 고칠 수 있게 한 줄을 붙인다."""
         kind = next((t for t in self.object_types if t["name"] == args.get("object_type")), None)
+        if tool.startswith("aggregate") and reason in ("INVALID_FILTER", "INVALID_INPUT"):
+            hint = f"violations의 field와 problem을 본다. {METRICS_HELP}. {HAVING_HELP}"
+            if kind is not None:
+                names = [p["name"] for p in kind.get("properties", []) + kind.get("derived", [])]
+                hint += f". {kind['name']}의 속성: {', '.join(names)}"
+            return hint
         if reason == "INVALID_FILTER":
             if kind is None:
                 return FILTER_HELP
@@ -320,6 +419,25 @@ def _query(args: Mapping[str, Any]) -> dict[str, str]:
     query = {str(k): _text(v) for k, v in filters.items()}
     query.update({k: _text(args[k]) for k in PAGE_ARGS if args.get(k) not in (None, "")})
     return query
+
+
+def _aggregate_query(args: Mapping[str, Any]) -> dict[str, str]:
+    """집계 도구 인자를 집계 API 쿼리 문자열로. group_by, metrics는 목록이나 쉼표 문자열이다."""
+    query = _query(args)
+    having = args.get("having") or {}
+    if not isinstance(having, Mapping):
+        raise ToolInputError("having은 객체여야 합니다", HAVING_HELP)
+    query.update({str(k): _text(v) for k, v in having.items()})
+    for arg, param in (("group_by", "groupBy"), ("metrics", "metrics")):
+        if args.get(arg) not in (None, "", []):
+            query[param] = _joined(args[arg])
+    return query
+
+
+def _joined(value: Any) -> str:
+    if isinstance(value, list | tuple):
+        return ",".join(_text(v) for v in value)
+    return _text(value)
 
 
 def _text(value: Any) -> str:

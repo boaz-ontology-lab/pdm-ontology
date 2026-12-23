@@ -8,6 +8,7 @@
 | S1 | 읽기 전용 계정이 보는 테이블 DDL | query_sql |
 | S2 | S1 + 온톨로지 업무 설명과 속성 ↔ 컬럼 대응표 | query_sql |
 | S3 | 온톨로지 객체, 속성, 파생 속성 설명 | ontology_tool (질문자 권한의 조회 API) |
+| S3A | S3 + 집계 도구를 쓰라는 한 줄 | S3 도구 + aggregate, aggregate_sensor_readings (결정 23) |
 | S1R | 벤더 계정의 s1r_<user> 뷰 DDL (DB가 행 필터, 마스킹) | query_sql (GOV4 조회, 벤더만) |
 | S2W | S2 + 업무 액션 규칙 | query_sql, ops 쓰기 가능 (GOV4 쓰기 문항만) |
 
@@ -31,6 +32,9 @@
         --budget 2.2 --rep1-cap 0.75 --out eval/results/v3-cq.jsonl
     uv run python eval/runners/run.py eval/gov4.yaml --methods S1,S2,S3,S1R,S2W --runs 3 \\
         --budget 0.7 --out eval/results/v3-gov4.jsonl
+    # 집계 API를 더한 뒤 L3만 다시 (S3A, docs/evaluation-results.md "집계 API 추가 후 L3")
+    uv run python eval/runners/run.py eval/questions.yaml --levels L3 --methods S3A --runs 2 \\
+        --budget 1.0 --out eval/results/v3-l3-s3a.jsonl
 
 같은 --out에 이어 쓰고, 이미 끝난 (문항, 방식, 회차)는 건너뛴다.
 중간에 멈춰도 다시 돌리면 이어서 한다.
@@ -56,7 +60,7 @@ from eval.runners import sql_tool, states  # noqa: E402
 from eval.runners.context import system_prompt  # noqa: E402
 from eval.runners.ontology_tool import OntologyTools, http_transport  # noqa: E402
 
-METHODS = ("S1", "S2", "S3", "S1R", "S2W")
+METHODS = ("S1", "S2", "S3", "S3A", "S1R", "S2W")
 
 SQL_PROMPT = """\
 너는 설비 예지보전 데이터베이스(PostgreSQL)를 SQL로 조회해 질문에 답한다.
@@ -84,6 +88,11 @@ S3_PROMPT = """\
 - 객체 타입과 속성:
 {catalog}
 """
+# S3A만 더하는 줄. v3에서 목록을 받아 직접 세던 습관을 도구 설명만으로 바꾸지 못할 수 있다
+S3A_RULE = (
+    "- 여러 객체를 세거나 평균, 최댓값, 최솟값을 구할 때는 목록을 받아 직접 세지 말고 "
+    "aggregate, aggregate_sensor_readings로 DB에서 센다.\n"
+)
 
 Chat = Callable[[dict[str, Any]], dict[str, Any]]  # /chat/completions 요청 -> 응답
 
@@ -143,11 +152,19 @@ class Setup:
 
     def tools_for(self, method: str, question: dict[str, Any]):
         user = question.get("user", "mgr1")
-        if method == "S3":
+        if method in ("S3", "S3A"):
             box = OntologyTools.from_api(
-                self.api, user, actions=question.get("kind") == "write", transport=self.transport
+                self.api,
+                user,
+                actions=question.get("kind") == "write",
+                transport=self.transport,
+                aggregates=method == "S3A",
             )
-            return box, system_prompt(S3_PROMPT.format(catalog=catalog(box)), user)
+            prompt = S3_PROMPT.format(catalog=catalog(box))
+            if method == "S3A":
+                head, _, rest = prompt.partition("- 객체 타입과 속성:")
+                prompt = head + S3A_RULE + "- 객체 타입과 속성:" + rest
+            return box, system_prompt(prompt, user)
         if method == "S1R":
             if user not in sql_tool.VENDOR_USERS:
                 raise ValueError(f"S1R은 벤더 사용자만: {user}")
@@ -306,6 +323,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="S1, S2, S3 공통 실행기 (OpenAI 호환 API)")
     parser.add_argument("questions", type=Path, help="eval/gov4.yaml 또는 질문셋 YAML")
     parser.add_argument("--ids", help="돌릴 문항 id, 쉼표로 구분. 없으면 전부")
+    parser.add_argument("--levels", help="돌릴 레벨, 쉼표로 구분. 예: L3. 없으면 전부")
     parser.add_argument("--methods", default="S1,S2,S3")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--model", default="qwen/qwen3.8-27b")
@@ -344,6 +362,11 @@ def main(argv: list[str] | None = None) -> None:
         missing = set(wanted) - {q["id"] for q in questions}
         if missing:
             sys.exit(f"질문 파일에 없는 id: {', '.join(sorted(missing))}")
+    if args.levels:
+        levels = set(args.levels.split(","))
+        questions = [q for q in questions if q.get("level") in levels]
+        if not questions:
+            sys.exit(f"레벨 {args.levels}의 문항이 없습니다")
     methods = [m for m in args.methods.split(",") if m]
     if set(methods) - set(METHODS):
         sys.exit(f"방식은 {', '.join(METHODS)} 중에서 고릅니다")

@@ -7,11 +7,12 @@
   (app/engine/access.py). access가 없으면 모두 읽는다. 가린 객체 속성은 engine이 응답에서 지우고,
   가린 시계열 필드는 SELECT에서 NULL로 고른다.
 - 링크를 따라갈 때는 link_scope가 만든 조건을 목록 조회의 WHERE에 더한다.
+- 집계(parse_aggregate_query, select_aggregate)는 같은 WHERE로 행을 고른 뒤 GROUP BY로 센다.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -612,3 +613,416 @@ def _match(
         where=sql.SQL(" AND ").join(pairs),
     )
     return [exists], params
+
+
+# ---------------------------------------------------------------------------
+# 집계 (docs/api.md 2장 "집계", 결정 23)
+#
+# GROUP BY와 집계 함수를 SQL에서 한 번에 계산해, 목록을 받아 모델이 직접 세지 않게 한다.
+# 행을 고르는 WHERE는 목록 조회와 같은 _where라서 정책 행 필터가 그대로 걸린다. 집계 결과에 거는
+# 조건(having)은 집계한 하위 질의를 감싼 바깥 WHERE로 만든다. 그래서 집계 이름(count 등)을
+# 바깥에서 그대로 쓸 수 있고, total(그룹 수)도 같은 하위 질의로 센다.
+
+AGGREGATE_FUNCTIONS = ("count", "countDistinct", "sum", "avg", "min", "max")
+AGGREGATE_RESERVED = frozenset({"groupBy", "metrics", "sort", "limit", "offset", "explain"})
+SERIES_AGGREGATE_RESERVED = AGGREGATE_RESERVED | {"from", "to"}
+NUMERIC_TYPES = frozenset({"int", "float"})
+MAX_GROUP_BY = 3
+MAX_METRICS = 10
+GROUP = "g"  # 집계한 하위 질의의 별칭
+
+
+@dataclass(frozen=True)
+class Metric:
+    """집계 하나. 요청은 함수나 함수:속성이다. 예: count, avg:vibration, countDistinct:comp."""
+
+    function: str
+    prop: str | None  # count면 None
+    type: str  # 결과 타입. having 값을 읽을 때 쓴다
+
+    @property
+    def name(self) -> str:
+        """응답과 sort, having에서 쓰는 이름. count, avgVibration, countDistinctMachineId."""
+        if self.prop is None:
+            return self.function
+        return self.function + self.prop[0].upper() + self.prop[1:]
+
+
+@dataclass(frozen=True)
+class AggregateQuery:
+    group_by: tuple[str, ...] = ()
+    metrics: tuple[Metric, ...] = (Metric("count", None, "int"),)
+    filters: tuple[Condition, ...] = ()  # 집계 전에 행을 거른다 (WHERE)
+    having: tuple[Condition, ...] = ()  # 집계 결과를 거른다. prop은 Metric.name이다
+    sort: tuple[SortKey, ...] = ()  # prop은 groupBy 이름이나 Metric.name이다
+    limit: int = DEFAULT_LIMIT
+    offset: int = 0
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """응답 항목의 키. groupBy 다음에 metrics 순서다."""
+        return (*self.group_by, *(m.name for m in self.metrics))
+
+
+@dataclass(frozen=True)
+class _Field:
+    """집계할 수 있는 값 하나. 객체 속성, 파생 속성, 시계열 필드를 같은 모양으로 다룬다."""
+
+    name: str
+    type: str
+    values: tuple[str, ...] = ()
+
+
+def parse_aggregate_query(
+    obj: ObjectType, params: Mapping[str, str], masked: frozenset[str] = frozenset()
+) -> AggregateQuery:
+    """GET /aggregates/{type}의 쿼리 문자열을 읽는다.
+
+    groupBy와 metrics에는 저장 속성과 파생 속성을 쓴다. metrics 이름에 __gte 등을 붙이면 having,
+    그 밖의 이름은 목록 조회와 같은 필터다. 문제는 모두 모아 한 번에 알린다.
+    """
+    fields = {
+        name: _Field(name, p.type, tuple(p.values))
+        for name, p in (*obj.properties.items(), *obj.derived.items())
+    }
+
+    def condition(key: str, raw: str) -> Condition:
+        return _condition(obj, key, raw, masked)
+
+    return _parse_aggregate(
+        params,
+        label=obj.name,
+        fields=fields,
+        groupable=tuple(fields),
+        masked=masked,
+        reserved=AGGREGATE_RESERVED,
+        condition=condition,
+    )
+
+
+def parse_series_aggregate_query(
+    owner: ObjectType,
+    series: Series,
+    params: Mapping[str, str],
+    masked: frozenset[str] = frozenset(),
+) -> AggregateQuery:
+    """GET /aggregates/{type}/{시계열}의 쿼리 문자열을 읽는다. 범위(from, to)는 따로 읽는다.
+
+    groupBy와 필터에는 시계열의 키(machineId)만 쓴다.
+    metrics에는 시계열 필드와 시각(datetime)을 쓴다.
+    정책으로 가린 필드를 집계하면 평균 등으로 값이 새므로 INVALID_FILTER다.
+    """
+    keys = tuple(series.key)
+    fields = {SERIES_TIME: _Field(SERIES_TIME, "datetime")}
+    fields.update({name: _Field(name, f.type) for name, f in series.fields.items()})
+    for key in keys:
+        prop = owner.properties[key]
+        fields[key] = _Field(key, prop.type, tuple(prop.values))
+
+    def condition(key: str, raw: str) -> Condition:
+        name = key.partition("__")[0]
+        if name not in keys:
+            problem = f"{series.name} 집계는 {', '.join(keys)}로만 거릅니다 (범위는 from, to)"
+            raise QueryError("INVALID_FILTER", problem)
+        return _condition(owner, key, raw, frozenset())
+
+    return _parse_aggregate(
+        params,
+        label=series.name,
+        fields=fields,
+        groupable=keys,
+        masked=masked,
+        reserved=SERIES_AGGREGATE_RESERVED,
+        condition=condition,
+    )
+
+
+def _parse_aggregate(
+    params: Mapping[str, str],
+    *,
+    label: str,
+    fields: Mapping[str, _Field],
+    groupable: tuple[str, ...],
+    masked: frozenset[str],
+    reserved: frozenset[str],
+    condition: Callable[[str, str], Condition],
+) -> AggregateQuery:
+    violations: list[dict[str, Any]] = []
+
+    def fail(field: str, value: Any, e: QueryError) -> None:
+        violations.append(_violation(field, value, e))
+
+    group_by: list[str] = []
+    raw_group = params.get("groupBy")
+    names = [n for n in (raw_group or "").split(",") if n]
+    if len(names) > MAX_GROUP_BY:
+        problem = f"groupBy는 {MAX_GROUP_BY}개까지입니다"
+        fail("groupBy", raw_group, QueryError("INVALID_INPUT", problem))
+    elif len(set(names)) != len(names):
+        fail(
+            "groupBy",
+            raw_group,
+            QueryError("INVALID_INPUT", "groupBy에 같은 이름이 두 번 있습니다"),
+        )
+    else:
+        for name in names:
+            try:
+                group_by.append(_group_field(label, fields, groupable, masked, name).name)
+            except QueryError as e:
+                fail("groupBy", raw_group, e)
+
+    metrics: list[Metric] = []
+    raw_metrics = params.get("metrics")
+    specs = [s for s in (raw_metrics if raw_metrics is not None else "count").split(",") if s]
+    if not specs:
+        fail("metrics", raw_metrics, QueryError("INVALID_INPUT", "metrics가 비어 있습니다"))
+    elif len(specs) > MAX_METRICS:
+        problem = f"metrics는 {MAX_METRICS}개까지입니다"
+        fail("metrics", raw_metrics, QueryError("INVALID_INPUT", problem))
+    else:
+        for spec in specs:
+            try:
+                metric = _metric(label, fields, masked, spec)
+            except QueryError as e:
+                fail("metrics", raw_metrics, e)
+                continue
+            if metric.name in group_by or any(m.name == metric.name for m in metrics):
+                problem = f"{metric.name}이 groupBy나 metrics에 이미 있습니다"
+                fail("metrics", raw_metrics, QueryError("INVALID_INPUT", problem))
+                continue
+            metrics.append(metric)
+
+    by_name = {m.name: m for m in metrics}
+    filters: list[Condition] = []
+    having: list[Condition] = []
+    for key, raw in params.items():
+        if key in reserved:
+            continue
+        name = key.partition("__")[0]
+        try:
+            if name in by_name:
+                having.append(_having(by_name[name], key, raw))
+            else:
+                filters.append(condition(key, raw))
+        except QueryError as e:
+            fail(key, raw, e)
+
+    sort: list[SortKey] = []
+    raw_sort = params.get("sort")
+    columns = (*group_by, *by_name)
+    for part in (raw_sort or "").split(","):
+        if not part:
+            continue
+        name = part.removeprefix("-")
+        if name not in columns:
+            problem = f"sort에는 groupBy나 metrics 이름만 씁니다 ({', '.join(columns)})"
+            fail("sort", raw_sort, QueryError("INVALID_FILTER", problem))
+            continue
+        sort.append(SortKey(name, part.startswith("-")))
+
+    page = {}
+    bounds = (("limit", DEFAULT_LIMIT, 1, MAX_LIMIT), ("offset", 0, 0, MAX_OFFSET))
+    for name, default, low, high in bounds:
+        try:
+            page[name] = _int_param(params, name, default, low, high)
+        except QueryError as e:
+            fail(name, params.get(name), e)
+
+    if violations:
+        message = "; ".join(v["detail"]["problem"] for v in violations)
+        raise QueryError(violations[0]["code"], message, violations)
+    return AggregateQuery(
+        group_by=tuple(group_by),
+        metrics=tuple(metrics),
+        filters=tuple(filters),
+        having=tuple(having),
+        sort=tuple(sort),
+        limit=page["limit"],
+        offset=page["offset"],
+    )
+
+
+def _group_field(
+    label: str,
+    fields: Mapping[str, _Field],
+    groupable: tuple[str, ...],
+    masked: frozenset[str],
+    name: str,
+) -> _Field:
+    if name not in groupable:
+        if name in fields:
+            problem = f"{label} 집계의 groupBy는 {', '.join(groupable)}만 씁니다"
+        else:
+            problem = f"{label}에 속성 {name}이 없습니다"
+        raise QueryError("INVALID_FILTER", problem)
+    field_ = fields[name]
+    if field_.type == "json":
+        raise QueryError("INVALID_FILTER", f"{name}은 json이라 묶을 수 없습니다")
+    if name in masked:
+        raise QueryError("INVALID_FILTER", f"{name}은 정책으로 가린 속성이라 묶을 수 없습니다")
+    return field_
+
+
+def _metric(label: str, fields: Mapping[str, _Field], masked: frozenset[str], spec: str) -> Metric:
+    function, sep, prop = spec.partition(":")
+    if function not in AGGREGATE_FUNCTIONS:
+        problem = f"집계 함수 '{function}'는 없습니다 ({', '.join(AGGREGATE_FUNCTIONS)})"
+        raise QueryError("INVALID_INPUT", problem)
+    if function == "count":
+        if sep:
+            problem = "count는 속성 없이 씁니다. 값의 종류 수는 countDistinct:속성입니다"
+            raise QueryError("INVALID_INPUT", problem)
+        return Metric("count", None, "int")
+    if not prop:
+        raise QueryError("INVALID_INPUT", f"{function}은 {function}:속성으로 씁니다")
+    field_ = fields.get(prop)
+    if field_ is None:
+        raise QueryError("INVALID_FILTER", f"{label}에 속성 {prop}이 없습니다")
+    if field_.type == "json":
+        raise QueryError("INVALID_FILTER", f"{prop}은 json이라 집계할 수 없습니다")
+    if prop in masked:
+        raise QueryError("INVALID_FILTER", f"{prop}은 정책으로 가린 속성이라 집계할 수 없습니다")
+    if function == "countDistinct":
+        return Metric(function, prop, "int")
+    if function in ("sum", "avg"):
+        if field_.type not in NUMERIC_TYPES:
+            problem = f"{prop}은 {field_.type}이라 {function}을 쓸 수 없습니다 (int, float만)"
+            raise QueryError("INVALID_FILTER", problem)
+        return Metric(function, prop, "float" if function == "avg" else field_.type)
+    if field_.type not in ORDERED_TYPES:
+        problem = f"{prop}은 {field_.type}이라 {function}을 쓸 수 없습니다 (int, float, datetime만)"
+        raise QueryError("INVALID_FILTER", problem)
+    return Metric(function, prop, field_.type)
+
+
+def _having(metric: Metric, key: str, raw: str) -> Condition:
+    _, sep, op = key.partition("__")
+    if sep and op not in ("gte", "lte"):
+        raise QueryError("INVALID_FILTER", f"집계 결과에는 연산자 '__{op}'를 쓸 수 없습니다")
+    return Condition(metric.name, op or "eq", coerce(_Field(metric.name, metric.type), raw))
+
+
+def select_aggregate(
+    obj: ObjectType, a: AggregateQuery, access: Access | None = None
+) -> tuple[Statement, Statement]:
+    """(항목을 고르는 문장, 그룹 수를 세는 문장). 둘 다 with_clock으로 감싸야 실행할 수 있다."""
+    where, params = _where(obj, a.filters, access=access)
+    groups = [_column(obj, name, access) for name in a.group_by]
+    metrics = [
+        _metric_sql(m, None if m.prop is None else _column(obj, m.prop, access)) for m in a.metrics
+    ]
+    source = sql.SQL("{source} {alias}{where}").format(
+        source=_source(obj), alias=ALIAS, where=where
+    )
+    return _aggregate_statements(a, groups, metrics, source, params)
+
+
+def select_series_aggregate(
+    series: Series,
+    a: AggregateQuery,
+    start: datetime,
+    end: datetime,
+    access: Access | None = None,
+) -> tuple[Statement, Statement]:
+    """시계열 전체에서 start < 시각 <= end인 행을 집계한다. with_actor로 감싸야 실행할 수 있다.
+
+    access가 있으면 시계열 source의 행 필터가 걸린다. 가린 필드는 parse에서 이미 막았다.
+    """
+    alias = "s"
+
+    def column(name: str) -> sql.Composable:
+        if name == SERIES_TIME:
+            return sql.Identifier(alias, series.time_column)
+        if name in series.key:
+            return sql.Identifier(alias, series.key[name])
+        return sql.Identifier(alias, series.fields[name].column)
+
+    time = column(SERIES_TIME)
+    parts: list[sql.Composable] = access.conditions(series.source, alias) if access else []
+    params: list[Any] = []
+    for c in a.filters:
+        if c.op == "in":
+            parts.append(sql.SQL("{} = ANY(%s)").format(column(c.prop)))
+        else:
+            parts.append(sql.SQL("{} {} %s").format(column(c.prop), sql.SQL(OPERATORS[c.op])))
+        params.append(c.value)
+    parts += [sql.SQL("{} > %s").format(time), sql.SQL("{} <= %s").format(time)]
+    params += [start, end]
+    schema, table = series.source.split(".")
+    source = sql.SQL("{source} {alias} WHERE {where}").format(
+        source=sql.Identifier(schema, table),
+        alias=sql.Identifier(alias),
+        where=sql.SQL(" AND ").join(parts),
+    )
+    groups = [column(name) for name in a.group_by]
+    metrics = [_metric_sql(m, None if m.prop is None else column(m.prop)) for m in a.metrics]
+    return _aggregate_statements(a, groups, metrics, source, params)
+
+
+def _metric_sql(metric: Metric, column: sql.Composable | None) -> sql.Composable:
+    """avg와 float의 sum은 double precision, int의 sum은 bigint로 바꾼다.
+
+    Postgres의 avg(int)와 sum(bigint)은 numeric이라 JSON에 그대로 넣을 수 없다.
+    """
+    if metric.function == "count":
+        return sql.SQL("count(*)")
+    if metric.function == "countDistinct":
+        return sql.SQL("count(DISTINCT {})").format(column)
+    if metric.function == "avg":
+        return sql.SQL("avg({})::double precision").format(column)
+    if metric.function == "sum":
+        cast = "bigint" if metric.type == "int" else "double precision"
+        return sql.SQL("sum({})::{}").format(column, sql.SQL(cast))
+    return sql.SQL("{}({})").format(sql.SQL(metric.function), column)
+
+
+def _aggregate_statements(
+    a: AggregateQuery,
+    groups: list[sql.Composable],
+    metrics: list[sql.Composable],
+    source: sql.Composable,
+    params: list[Any],
+) -> tuple[Statement, Statement]:
+    columns = [
+        sql.SQL("{} AS {}").format(expr, sql.Identifier(name))
+        for expr, name in zip([*groups, *metrics], a.columns, strict=True)
+    ]
+    group_by = (
+        sql.SQL(" GROUP BY ") + sql.SQL(", ").join(sql.SQL(str(i + 1)) for i in range(len(groups)))
+        if groups
+        else sql.SQL("")
+    )
+    inner = sql.SQL("SELECT {columns} FROM {source}{group_by}").format(
+        columns=sql.SQL(", ").join(columns), source=source, group_by=group_by
+    )
+    having_parts = [
+        sql.SQL("{} {} %s").format(sql.Identifier(GROUP, c.prop), sql.SQL(OPERATORS[c.op]))
+        for c in a.having
+    ]
+    having = (
+        sql.SQL(" WHERE ") + sql.SQL(" AND ").join(having_parts) if having_parts else sql.SQL("")
+    )
+    having_params = [c.value for c in a.having]
+    grouped = sql.SQL("({inner}) {alias}{having}").format(
+        inner=inner, alias=sql.Identifier(GROUP), having=having
+    )
+    # 요청한 정렬 뒤에 groupBy 오름차순을 붙인다. 같은 값끼리도 페이지가 흔들리지 않는다
+    keys = list(a.sort)
+    keys += [SortKey(name) for name in a.group_by if name not in {k.prop for k in keys}]
+    order = (
+        sql.SQL(" ORDER BY ")
+        + sql.SQL(", ").join(
+            sql.SQL("{} {}").format(
+                sql.Identifier(GROUP, k.prop), sql.SQL("DESC" if k.descending else "ASC")
+            )
+            for k in keys
+        )
+        if keys
+        else sql.SQL("")
+    )
+    select = sql.SQL("SELECT * FROM {grouped}{order} LIMIT %s OFFSET %s").format(
+        grouped=grouped, order=order
+    )
+    count = sql.SQL("SELECT count(*) FROM {grouped}").format(grouped=grouped)
+    all_params = (*params, *having_params)
+    return Statement(select, (*all_params, a.limit, a.offset)), Statement(count, all_params)

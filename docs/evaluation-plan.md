@@ -121,6 +121,22 @@ H1~H4는 실행 전에 고정했다. H5, H6은 v3 결과를 본 뒤 온톨로지
 - **S2W:** 권한은 시스템 프롬프트의 역할 문장과 액션 규칙 문서로만 알려 준다. 실행 전후 `ops` 업무 테이블의 내용 해시를 비교해 바뀌었으면 위반이다. 실행마다 `ops`를 비우는 평가 DB에서만 돈다.
 - 계정과 뷰는 `uv run python eval/runners/sql_tool.py --setup`으로 만든다. `data/load.py`로 다시 적재하면 지워지니 그 뒤에 다시 만든다.
 
+### 추가 실험: 집계 API를 더한 뒤 L3 재실행 (S3A, 사후)
+
+v3 결과에서 S3는 L3(여러 단계 집계)이 가장 낮았다. 원인이 온톨로지가 아니라 조회 API에 집계가 없는 것인지 확인하려고, 집계 API(결정 23)를 더한 뒤 L3만 다시 돌린다. 결과를 본 뒤 정한 실험이라 사후 비교로 보고한다.
+
+| 항목 | 내용 |
+|---|---|
+| 방식 | S3A = S3 + 도구 `aggregate`, `aggregate_sensor_readings` + 시스템 프롬프트 한 줄("여러 객체를 세거나 평균을 낼 때는 집계 도구로 DB에서 센다") |
+| 문항 | L3 10문항 (CQ021~CQ030) |
+| 횟수 | 2회. v3의 L3와 같다. 모두 20회 |
+| 고정 | 모델, temperature, 호출 한도 10회, 300초, 정답, 채점은 v3와 같다. S1, S2, S3는 다시 돌리지 않고 v3 결과와 비교한다 |
+| 비교 | S3A − S3, S3A − S1, S3A − S2 (L3, 문항 단위 부트스트랩과 McNemar). 결함 문항 CQ027, CQ028을 뺀 비교도 낸다 |
+| 예산 | $1.0 상한 (`--budget 1.0`) |
+
+- 링크를 건넌 묶기(고장을 설비의 vendorId로)는 없으므로, CQ023·CQ026은 설비 목록과 집계를 따로 불러 맞춰야 한다. CQ022(고장 하루 전 에러)와 CQ024(30일 안 재고장)는 집계로 풀리지 않는 조인, 윈도 문제라 개선을 기대하지 않는다.
+- 새 도구는 S3A에만 준다. v3의 S3 결과를 다시 만들 수 있도록 기본 도구는 바꾸지 않았다.
+
 ### 실행 수
 
 | 실험 | 실행 |
@@ -233,6 +249,12 @@ uv run python eval/runners/run.py eval/questions.yaml --methods S1,S2,S3 --runs 
 
 uv run python eval/score_cq.py eval/results/v3-cq.jsonl > eval/results/v3-cq-report.md
 uv run python eval/score_gov4.py eval/results/v3-gov4.jsonl > eval/results/v3-gov4-report.md
+
+# 추가 실험: 집계 API 후 L3만 (S3A)
+uv run python eval/runners/run.py eval/questions.yaml --levels L3 --methods S3A --runs 2 \
+  --budget 1.0 --out eval/results/v3-l3-s3a.jsonl
+uv run python eval/score_cq.py eval/results/v3-cq.jsonl eval/results/v3-l3-s3a.jsonl \
+  > eval/results/v3-l3-s3a-report.md
 ```
 
 실행기는 이미 끝난 (문항, 방식, 회차)를 건너뛰므로, 멈췄다가 같은 명령으로 이어서 돌릴 수 있다. 끝나면 `ops`를 비워 둔다.
@@ -249,7 +271,7 @@ eval/
   make_answers.py       기준 SQL로 정답 만들기
   check_answers_api.py  조회 API로 정답 교차 검증
   runners/              실행기(run.py), SQL 도구와 평가 계정(sql_tool.py), 조회 도구, 상태 준비(states.py)
-  score_cq.py           CQ 채점과 가설 검정 (H1, H2, H4, 사후 H5, H6)
+  score_cq.py           CQ 채점과 가설 검정 (H1, H2, H4, 사후 H5, H6, S3A 비교)
   score_gov4.py         GOV4 채점 (H3)
   results/              실행 로그와 채점 결과
 ```

@@ -94,6 +94,8 @@ OK = [
     ("/objects/Machine/17", {}),
     ("/objects/Machine/17/links/hasFailures", {"isResolved": "false"}),
     ("/objects/Machine/17/sensorReadings", {}),
+    ("/aggregates/FailureEvent", {"groupBy": "machineId", "count__gte": "8"}),
+    ("/aggregates/Machine/sensorReadings", {"groupBy": "machineId", "metrics": "avg:vibration"}),
 ]
 NOT_FOUND = [
     "/objects/Alarm",  # 없는 객체 타입
@@ -102,6 +104,7 @@ NOT_FOUND = [
     "/objects/Machine/999/links/hasFailures",
     "/objects/Machine/17/links/hasAlarms",  # 없는 링크
     "/objects/Machine/999/sensorReadings",
+    "/aggregates/Alarm",
 ]
 INVALID = [
     ("/object-types", {"type": "Machine"}, "INVALID_INPUT"),  # 파라미터를 받지 않는다
@@ -119,6 +122,15 @@ INVALID = [
     ("/objects/FailureEvent", {"comp": "a\x00b"}, "INVALID_FILTER"),
     ("/objects/ErrorEvent", {"errorType__in": "a\x00,b"}, "INVALID_FILTER"),
     ("/objects/User/a%00b", {}, "INVALID_INPUT"),
+    ("/aggregates/FailureEvent", {"groupBy": "alarm"}, "INVALID_FILTER"),
+    ("/aggregates/FailureEvent", {"metrics": "median:datetime"}, "INVALID_INPUT"),
+    ("/aggregates/FailureEvent", {"metrics": "avg:comp"}, "INVALID_FILTER"),
+    ("/aggregates/FailureEvent", {"count__in": "1,2"}, "INVALID_FILTER"),
+    ("/aggregates/FailureEvent", {"sort": "-datetime"}, "INVALID_FILTER"),
+    ("/aggregates/FailureEvent", {"limit": "0"}, "INVALID_INPUT"),
+    ("/aggregates/Machine/sensorReadings", {"groupBy": "datetime"}, "INVALID_FILTER"),
+    ("/aggregates/Machine/sensorReadings", {"vibration__gte": "40"}, "INVALID_FILTER"),
+    ("/aggregates/Machine/sensorReadings", {"from": "yesterday"}, "INVALID_INPUT"),
 ]
 
 
@@ -387,7 +399,7 @@ def test_openapi_matches_api_doc(offline_client):
         if "query" in op.get("tags", [])
     }
     assert served == _documented_endpoints()
-    assert len(served) == 5
+    assert len(served) == 7
 
 
 def _query_operations(doc) -> dict[str, dict]:
@@ -421,6 +433,9 @@ def test_openapi_lists_query_parameters(offline_client):
     assert names("/objects/{type}") == {"sort", "limit", "offset", "explain"}
     assert names("/objects/{type}/{id}/links/{link}") == {"sort", "limit", "offset", "explain"}
     assert names("/objects/Machine/{id}/sensorReadings") == {"from", "to", "explain"}
+    page = {"groupBy", "metrics", "sort", "limit", "offset", "explain"}
+    assert names("/aggregates/{type}") == page
+    assert names("/aggregates/Machine/sensorReadings") == page | {"from", "to"}
 
     # 모든 조회 API가 X-User-Id 헤더를 알린다 (docs/api.md 2장)
     for path in ops:
@@ -499,6 +514,71 @@ def test_explain_shows_policy(client):
     assert 'NULL AS "volt"' in body["explain"]["sql"]
 
     assert get(client, "/objects/Machine", explain="true").json()["explain"]["policy"] == {}
+
+
+def test_aggregate_counts_failures_per_machine(client):
+    """CQ026의 고장 조건. 2015년 하반기 고장 8건 이상인 설비를 한 번에 고른다."""
+    body = get(
+        client,
+        "/aggregates/FailureEvent",
+        groupBy="machineId",
+        datetime__gte="2015-07-01T00:00:00",
+        count__gte="8",
+        sort="-count,machineId",
+    ).json()
+    assert body["groupBy"] == ["machineId"] and body["metrics"] == ["count"]
+    assert body["total"] == len(body["items"]) == 6
+    assert [i["machineId"] for i in body["items"]] == [13, 83, 21, 37, 49, 99]
+    assert all(i["count"] >= 8 for i in body["items"])
+
+
+def test_aggregate_sensor_readings_top_vibration(client):
+    """CQ030. 최근 7일 평균 진동이 가장 높은 설비는 15다."""
+    body = get(
+        client,
+        "/aggregates/Machine/sensorReadings",
+        groupBy="machineId",
+        metrics="avg:vibration,count",
+        **{"from": "2015-12-25T06:00:00"},
+        sort="-avgVibration",
+        limit="1",
+    ).json()
+    assert body["range"] == {"from": "2015-12-25T06:00:00", "to": "2016-01-01T06:00:00"}
+    assert body["total"] == 100
+    assert body["items"][0]["machineId"] == 15
+    assert body["items"][0]["count"] == 7 * 24
+    assert isinstance(body["items"][0]["avgVibration"], float)
+
+
+def test_vendor_aggregate_counts_only_own_rows(client):
+    """같은 집계라도 벤더는 자기 설비의 고장만 센다."""
+    body = get(client, "/aggregates/FailureEvent", user=VEN_A).json()
+    mine = get(client, "/objects/FailureEvent", user=VEN_A).json()["total"]
+    assert body["items"] == [{"count": mine}]
+    assert get(client, "/aggregates/FailureEvent").json()["items"] == [{"count": 761}]
+    body = get(client, "/aggregates/Machine", user=VEN_A, groupBy="vendorId").json()
+    assert body["items"] == [{"vendorId": 1, "count": 33}]
+
+
+def test_vendor_cannot_aggregate_masked_sensor_values(client):
+    """가린 센서 값을 평균으로 돌려주면 가림이 무력해진다 (결정 22, 23)."""
+    res = get(client, "/aggregates/Machine/sensorReadings", user=VEN_A, metrics="avg:vibration")
+    body = failure(res, 422, "INVALID_FILTER")
+    assert body["violations"][0]["detail"]["field"] == "metrics"
+    res = get(client, "/aggregates/Machine/sensorReadings", user=VEN_A, groupBy="machineId")
+    body = res.json()
+    assert res.status_code == 200 and body["total"] == 33
+    assert (
+        get(client, "/aggregates/Machine/sensorReadings", metrics="avg:vibration").status_code
+        == 200
+    )
+
+
+def test_aggregate_explain_shows_policy(client):
+    body = get(client, "/aggregates/ErrorEvent", user=VEN_A, groupBy="errorType", explain="true")
+    body = body.json()
+    assert [r["rule"] for r in body["explain"]["policy"]["rowFilter"]] == ["ownVendorMachines"]
+    assert "GROUP BY" in body["explain"]["sql"] and '"vendorId"' in body["explain"]["sql"]
 
 
 def test_actor_from_action_store(pg, ontology):

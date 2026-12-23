@@ -1,5 +1,8 @@
 """조회 API (docs/api.md 2장)
 
+목록, 링크, 시계열에 더해 집계(/aggregates)도 이 라우터에 있다. 집계도 같은 엔진(for_actor)을 쓰므로
+벤더 행 필터와 가림이 그대로 걸린다.
+
 라우터는 쿼리 문자열을 그대로 조회 엔진에 넘기고, 엔진이 돌려준 객체를 JSON으로 바꾼다.
 필터, 정렬, 페이지, 시계열 범위의 검사는 엔진(app/engine/query.py)이 한다. FastAPI의 검증을
 거치지 않으므로 입력 오류는 모두 QueryError이고, detail은 field, problem, value다.
@@ -51,7 +54,8 @@ Engine = Annotated[QueryEngine, Depends(get_query_engine)]
 # 모든 조회 API는 사용자 확인부터 한다. 엔진(get_query_engine)도 같은 사용자로 정책을 건다
 router = APIRouter(dependencies=[Depends(current_user)], responses=FAILURE_RESPONSES)
 
-NOT_FILTERS = RESERVED  # 목록과 링크에서 필터가 아닌 이름. 두 번 써도 __in을 권하지 않는다
+# 필터가 아닌 이름(페이지, 집계, 범위). 두 번 써도 __in을 권하지 않는다
+NOT_FILTERS = RESERVED | {"groupBy", "metrics", "from", "to"}
 
 # OpenAPI에 보이게만 적는 파라미터. 값은 request.query_params 그대로 엔진이 읽고 검사한다
 Explain = Annotated[str | None, Query(description="true면 실행한 SQL을 explain에 함께 돌려준다")]
@@ -152,6 +156,70 @@ def sensor_readings(
     return _with_explain(engine, page.to_json(), page, params)
 
 
+AGGREGATE = (
+    "`groupBy`로 묶고 `metrics`로 센다. metrics는 `count`, `countDistinct:속성`, `sum:속성`, "
+    "`avg:속성`, `min:속성`, `max:속성`을 쉼표로 잇는다(기본 count). 응답 키는 count, avgAge처럼 "
+    "함수와 속성을 이은 이름이고, 그 이름에 `=`, `__gte`, `__lte`를 붙이면 "
+    "집계 결과를 거른다(having). "
+    "`sort`는 groupBy나 metrics 이름이다."
+)
+GroupBy = Annotated[str | None, Query(alias="groupBy", description="묶을 속성. 쉼표로 3개까지")]
+Metrics = Annotated[str | None, Query(description="집계. 예: count,avg:age. 기본 count")]
+
+
+@router.get(
+    "/aggregates/{type}",
+    summary="객체 집계",
+    description=(
+        f"{AGGREGATE} 그 밖의 이름은 집계 전에 행을 거르는 필터다. {FILTERS} "
+        "total은 having까지 거친 그룹 수다. 없는 객체 타입은 404 NOT_FOUND."
+    ),
+)
+def aggregate_objects(
+    type: str,
+    request: Request,
+    engine: Engine,
+    group_by: GroupBy = None,
+    metrics: Metrics = None,
+    sort: Sort = None,
+    limit: Limit = None,
+    offset: Offset = None,
+    explain: Explain = None,
+) -> Response:
+    params = _params(request.query_params)
+    page = engine.aggregate(type, params)
+    return _with_explain(engine, page.to_json(), page, params)
+
+
+@router.get(
+    "/aggregates/Machine/sensorReadings",
+    summary="센서 시계열 집계",
+    description=(
+        f"{AGGREGATE} 여러 설비의 센서 값을 한 번에 집계한다. groupBy와 필터는 machineId만, "
+        "metrics에는 volt, rotate, pressure, vibration, datetime을 쓴다. "
+        "범위 규칙은 센서 시계열과 같다. "
+        "정책으로 가린 필드를 집계하면 422 INVALID_FILTER."
+    ),
+)
+def aggregate_sensor_readings(
+    request: Request,
+    engine: Engine,
+    group_by: GroupBy = None,
+    metrics: Metrics = None,
+    from_: Annotated[
+        str | None, Query(alias="from", description="시작 시각(포함하지 않음). ISO 8601")
+    ] = None,
+    to: Annotated[str | None, Query(description="끝 시각(포함). ISO 8601")] = None,
+    sort: Sort = None,
+    limit: Limit = None,
+    offset: Offset = None,
+    explain: Explain = None,
+) -> Response:
+    params = _params(request.query_params)
+    page = engine.series_aggregate("Machine", "sensorReadings", params)
+    return _with_explain(engine, page.to_json(), page, params)
+
+
 def _params(
     query: QueryParams, allowed: tuple[str, ...] | None = None, filters: bool = True
 ) -> dict[str, str]:
@@ -186,7 +254,7 @@ def _invalid(field: str, value: str, problem: str) -> dict[str, Any]:
 
 
 class Explained(Protocol):
-    """explain을 붙일 수 있는 응답. Page, LinkPage, SeriesPage가 이 모양이다."""
+    """explain을 붙일 수 있는 응답. Page, LinkPage, SeriesPage, 집계 응답이 이 모양이다."""
 
     statement: Statement
     policy: Mapping[str, Any]
