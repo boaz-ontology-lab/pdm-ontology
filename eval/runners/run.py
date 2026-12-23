@@ -35,6 +35,9 @@
     # 집계 API를 더한 뒤 L3만 다시 (S3A, docs/evaluation-results.md "집계 API 추가 후 L3")
     uv run python eval/runners/run.py eval/questions.yaml --levels L3 --methods S3A --runs 2 \\
         --budget 1.0 --out eval/results/v3-l3-s3a.jsonl
+    # 오답 원인을 고친 뒤 L3 17문항 (원래 10 + held-out 7, 결정 24)
+    uv run python eval/runners/run.py eval/questions.yaml --levels L3 --methods S1,S2,S3A \\
+        --runs 2 --budget 1.4 --out eval/results/v3-l3-r2.jsonl
 
 같은 --out에 이어 쓰고, 이미 끝난 (문항, 방식, 회차)는 건너뛴다.
 중간에 멈춰도 다시 돌리면 이어서 한다.

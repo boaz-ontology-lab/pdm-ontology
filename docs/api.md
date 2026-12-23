@@ -153,6 +153,7 @@ GET /objects/Machine?riskLevel=HIGH&errorCount7d__gte=3&limit=20&offset=0
 |---|---|---|
 | `속성=값` | 같음 | `status=DOWN` |
 | `속성__gte=값`, `속성__lte=값` | 크거나 같음, 작거나 같음 | `errorCount7d__gte=3` |
+| `속성__gt=값`, `속성__lt=값` | 큼(초과), 작음(미만). "최근 N일"처럼 시작 시각을 뺄 때 쓴다 | `datetime__gt=2015-12-02T06:00:00` |
 | `속성__in=값1,값2` | 목록 중 하나 | `model__in=model1,model2` |
 | `sort=속성`, `sort=-속성` | 오름차순, 내림차순 | `sort=-errorCount7d` |
 | `limit`, `offset` | 페이지. `limit` 기본 50, 최대 500 | |
@@ -230,7 +231,7 @@ GET /aggregates/FailureEvent?groupBy=machineId&datetime__gte=2015-07-01T00:00:00
 | `groupBy=속성,속성` | 묶을 속성. 저장 속성과 파생 속성, 3개까지. 없으면 전체를 하나로 센다 | `groupBy=status,riskLevel` |
 | `metrics=집계,집계` | `count`, `countDistinct:속성`, `sum:속성`, `avg:속성`, `min:속성`, `max:속성`. 10개까지, 기본 `count` | `metrics=count,max:datetime` |
 | 필터 | 집계 전에 행을 거른다. 목록 조회의 필터와 같다 | `datetime__gte=2015-07-01T00:00:00` |
-| `집계이름=값`, `__gte`, `__lte` | 집계 결과를 거른다(having) | `count__gte=8` |
+| `집계이름=값`, `__gt`, `__gte`, `__lt`, `__lte` | 집계 결과를 거른다(having) | `count__gte=8` |
 | `sort` | groupBy나 집계 이름. 앞에 `-`면 내림차순. 그 뒤에 groupBy 오름차순이 붙는다 | `sort=-count` |
 | `limit`, `offset`, `explain` | 목록 조회와 같다. `limit`은 그룹 수다 | |
 

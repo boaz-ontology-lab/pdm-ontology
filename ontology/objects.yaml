@@ -195,6 +195,14 @@ ErrorEvent:
     datetime: { column: datetime, type: datetime, description: "에러 시각" }
     machineId: { column: machine_id, type: int, ref: Machine, description: "에러가 난 설비" }
     errorType: { column: error_type, type: string, description: "에러 종류 (error1~error5). 원본 컬럼은 errorID" }
+  derived:
+    indicatedComp:
+      type: string
+      description: >-
+        이 에러가 이상을 가리키는 부품(indicates로 이어진 Component의 comp). 에러 종류마다 정해져 있고
+        이름 번호와 같지 않다. 부품별 에러를 거르거나 셀 때 이 속성을 쓴다. 예: indicatedComp=comp4
+      sql: >-
+        (SELECT x.comp FROM ref.error_component_map x WHERE x.error_type = {errorType})
 
 FailureEvent:
   description: "부품이 고장 나서 교체한 사건. 761건. 고장 기록과 같은 시각의 교체 기록은 같은 사건이다 (결정 4)."
@@ -213,6 +221,16 @@ FailureEvent:
         EXISTS (SELECT 1 FROM {Maintenance} m
                 WHERE m.machine_id = {machineId} AND m.comp = {comp}
                   AND m.datetime >= {datetime})
+    hasWarningError:
+      type: bool
+      description: >-
+        같은 설비에서 고장 정확히 24시간 전 시각에 이 부품을 가리키는(indicates) 에러가 찍혀 있다.
+        이 데이터에서 고장을 미리 알리는 에러는 고장 24시간 전에 찍힌다 (links.yaml indicates)
+      sql: >-
+        EXISTS (SELECT 1 FROM {ErrorEvent} e
+                JOIN ref.error_component_map x ON x.error_type = e.error_type
+                WHERE e.machine_id = {machineId} AND x.comp = {comp}
+                  AND e.datetime = {datetime} - interval '24 hours')
 
 Maintenance:
   description: "부품 교체 기록. 원본 기록과 교체 완료 액션이 만든 기록을 합친 것이다 (결정 6). 데모용으로 숨긴 원본 3건은 빠진다 (결정 14)."

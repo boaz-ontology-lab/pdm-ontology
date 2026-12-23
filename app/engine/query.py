@@ -29,8 +29,17 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
 MAX_OFFSET = 2**63 - 1  # Postgres OFFSET은 bigint다. 넘으면 DB 오류(500)가 난다
 RESERVED = frozenset({"sort", "limit", "offset", "explain"})  # 필터가 아닌 쿼리 파라미터
-ORDERED_TYPES = frozenset({"int", "float", "datetime"})  # __gte, __lte를 쓸 수 있는 타입
-OPERATORS = {"eq": "=", "gte": ">=", "lte": "<="}  # in은 = ANY(%s)로 따로 만든다
+ORDERED_TYPES = frozenset(
+    {"int", "float", "datetime"}
+)  # __gt, __gte, __lt, __lte를 쓸 수 있는 타입
+OPERATORS = {
+    "eq": "=",
+    "gt": ">",
+    "gte": ">=",
+    "lt": "<",
+    "lte": "<=",
+}  # in은 = ANY(%s)로 따로 만든다
+RANGE_OPERATORS = ("gt", "gte", "lt", "lte")
 SERIES_PARAMS = frozenset({"from", "to", "explain"})  # 시계열 조회가 받는 쿼리 파라미터
 SERIES_WINDOW = timedelta(hours=24)  # from이 없을 때 to에서 거슬러 올라가는 길이
 
@@ -68,7 +77,7 @@ class QueryError(Exception):
 @dataclass(frozen=True)
 class Condition:
     prop: str
-    op: str  # eq | gte | lte | in
+    op: str  # eq | gt | gte | lt | lte | in
     value: Any  # in이면 list
 
 
@@ -153,11 +162,12 @@ def _violation(field: str, value: Any, e: QueryError) -> dict[str, Any]:
 def _condition(obj: ObjectType, key: str, raw: str, masked: frozenset[str]) -> Condition:
     prop_name, sep, op = key.partition("__")
     prop = _filterable(obj, prop_name, masked)
-    if sep and op not in ("gte", "lte", "in"):
+    if sep and op not in (*RANGE_OPERATORS, "in"):
         # 같음은 속성=값으로만 쓴다 (docs/api.md 2절). __eq도 받지 않는다
-        raise QueryError("INVALID_FILTER", f"연산자 '__{op}'는 없습니다 (__gte, __lte, __in)")
+        problem = f"연산자 '__{op}'는 없습니다 (__gt, __gte, __lt, __lte, __in)"
+        raise QueryError("INVALID_FILTER", problem)
     op = op or "eq"
-    if op in ("gte", "lte") and prop.type not in ORDERED_TYPES:
+    if op in RANGE_OPERATORS and prop.type not in ORDERED_TYPES:
         raise QueryError("INVALID_FILTER", f"{prop_name}은 {prop.type}이라 __{op}를 쓸 수 없습니다")
     if op == "in":
         items = [v for v in raw.split(",") if v != ""]
@@ -897,8 +907,9 @@ def _metric(label: str, fields: Mapping[str, _Field], masked: frozenset[str], sp
 
 def _having(metric: Metric, key: str, raw: str) -> Condition:
     _, sep, op = key.partition("__")
-    if sep and op not in ("gte", "lte"):
-        raise QueryError("INVALID_FILTER", f"집계 결과에는 연산자 '__{op}'를 쓸 수 없습니다")
+    if sep and op not in RANGE_OPERATORS:
+        problem = f"집계 결과에는 연산자 '__{op}'를 쓸 수 없습니다 (=, __gt, __gte, __lt, __lte)"
+        raise QueryError("INVALID_FILTER", problem)
     return Condition(metric.name, op or "eq", coerce(_Field(metric.name, metric.type), raw))
 
 

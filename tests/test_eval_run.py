@@ -372,3 +372,19 @@ def test_report_compares_s3a_on_l3():
     assert "| S3A | 20/20 | 100% | 16/16 (100%) |" in text
     assert "| S3A - S3 | 10 | +50.0%p |" in text
     assert "S3A만 5, S3만 0" in text
+
+
+def test_report_splits_heldout_on_retest():
+    ids = [f"CQ0{i}" for i in range(21, 31)] + ["CQ045", "CQ046"]
+    answers = {q: {"type": "machine_set", "value": [1]} for q in ids}
+    questions = {q: {"id": q, "level": "L3", "heldout": q >= "CQ045"} for q in ids}
+    results = []
+    for q in ids:
+        for run in (1, 2):
+            results.append(_rec(q, "S1", run, q < "CQ025", 0.005))
+            results.append(_rec(q, "S3A", run, True, 0.02))
+    text = report(results, answers, questions)
+    assert "## L3 재실험 (원래 L3과 held-out)" in text
+    assert "## 집계 도구 (S3A, 사후): L3" not in text
+    assert "| S1 | 8/20 (40%) | 0/4 (0%) | 8/24 (33%) |" in text
+    assert "| S3A - S1 | held-out | 2 | +100.0%p |" in text

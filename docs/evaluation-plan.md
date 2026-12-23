@@ -137,6 +137,22 @@ v3 결과에서 S3는 L3(여러 단계 집계)이 가장 낮았다. 원인이 �
 - 링크를 건넌 묶기(고장을 설비의 vendorId로)는 없으므로, CQ023·CQ026은 설비 목록과 집계를 따로 불러 맞춰야 한다. CQ022(고장 하루 전 에러)와 CQ024(30일 안 재고장)는 집계로 풀리지 않는 조인, 윈도 문제라 개선을 기대하지 않는다.
 - 새 도구는 S3A에만 준다. v3의 S3 결과를 다시 만들 수 있도록 기본 도구는 바꾸지 않았다.
 
+### 추가 실험 2: 오답 원인을 고친 뒤 L3 (2차, 사후)
+
+1차(S3A) 결과 L3의 남은 오답은 집계가 아니라 API의 초과 연산자 누락(CQ023), 에러와 부품의 대응이 드러나지 않는 온톨로지(CQ022, CQ025), 문구의 모호함(CQ024, CQ027, CQ028)에서 나왔다. 이를 아래 순서로 고치고 다시 돌린다. 순서 자체가 설계다.
+
+1. **문구 수정 (커밋 8a9e22b):** CQ024, CQ027, CQ028의 interpretation과 정답은 그대로 두고 text만 interpretation에 맞췄다. 원래 문구는 `v3_text`에 남겼다.
+2. **held-out 고정 (같은 커밋):** 시스템을 고치기 전에 L3 문항 7개(CQ045~CQ051, `heldout: true`)를 새로 쓰고 정답을 기준 SQL과 별도 계산(CSV, API)으로 맞춰 고정했다.
+3. **시스템 수정 (결정 24):** 필터와 having에 `__gt`, `__lt`. 파생 속성 `ErrorEvent.indicatedComp`, `FailureEvent.hasWarningError`.
+4. **재실행:** L3 17문항 × S1, S2, S3A × 2회 = 102회. 예산 상한 $1.4. 집계 없는 S3는 예산 때문에 뺀다.
+
+| 항목 | 내용 |
+|---|---|
+| 비교 | S3A − S1, S3A − S2를 원래 L3(10문항), held-out(7문항), 전체로 나눠 본다 |
+| 읽는 법 | 원래 L3에서만 오르면 문항에 맞춘 수정일 수 있다. held-out에서도 오르면 일반화된 개선이다 |
+| 공정성 | S1·S2도 같은 문구로 다시 돌린다. S2의 업무 설명도 새 파생 속성 설명을 받는다 |
+| 한계 | 문구 수정과 시스템 수정 모두 결과를 본 뒤 했다. held-out도 같은 사람이 썼다 |
+
 ### 실행 수
 
 | 실험 | 실행 |
@@ -255,6 +271,11 @@ uv run python eval/runners/run.py eval/questions.yaml --levels L3 --methods S3A 
   --budget 1.0 --out eval/results/v3-l3-s3a.jsonl
 uv run python eval/score_cq.py eval/results/v3-cq.jsonl eval/results/v3-l3-s3a.jsonl \
   > eval/results/v3-l3-s3a-report.md
+
+# 추가 실험 2: 오답 원인을 고친 뒤 L3 17문항 (원래 10 + held-out 7)
+uv run python eval/runners/run.py eval/questions.yaml --levels L3 --methods S1,S2,S3A --runs 2 \
+  --budget 1.4 --out eval/results/v3-l3-r2.jsonl
+uv run python eval/score_cq.py eval/results/v3-l3-r2.jsonl > eval/results/v3-l3-r2-report.md
 ```
 
 실행기는 이미 끝난 (문항, 방식, 회차)를 건너뛰므로, 멈췄다가 같은 명령으로 이어서 돌릴 수 있다. 끝나면 `ops`를 비워 둔다.

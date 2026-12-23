@@ -306,3 +306,20 @@ def test_vendor_series_counts_own_machines_but_not_values(engine):
     with pytest.raises(QueryError) as e:
         vendor.series_aggregate("Machine", "sensorReadings", {"metrics": "max:volt"})
     assert e.value.code == "INVALID_FILTER"
+
+
+def test_strict_operators(failure):
+    """__gt, __lt (결정 24). "최근 30일"의 시작 시각을 뺄 수 있다."""
+    a = parse(failure, {"datetime__gt": "2015-12-02T06:00:00", "count__lt": "3"})
+    assert a.filters == (Condition("datetime", "gt", datetime(2015, 12, 2, 6)),)
+    assert a.having == (Condition("count", "lt", 3),)
+    assert parse_error(failure, {"comp__gt": "comp1"}).code == "INVALID_FILTER"
+
+
+def test_recent_30_days_excludes_the_start(engine):
+    """CQ023의 경계. 2015-12-02 06:00의 설비 55 고장은 최근 30일에 들지 않는다."""
+    params = {"groupBy": "machineId", "limit": "500"}
+    gte = engine.aggregate("FailureEvent", {**params, "datetime__gte": "2015-12-02T06:00:00"})
+    gt = engine.aggregate("FailureEvent", {**params, "datetime__gt": "2015-12-02T06:00:00"})
+    ids = {i["machineId"] for i in gte.items} - {i["machineId"] for i in gt.items}
+    assert ids == {55}

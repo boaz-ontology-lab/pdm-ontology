@@ -149,7 +149,7 @@ def test_link_filter_by_derived(engine):
     """docs/api.md 2절의 예: GET /objects/Machine/17/links/hasFailures?isResolved=false"""
     page = engine.links("Machine", "17", "hasFailures", {"isResolved": "false"})
     assert [f.id for f in page.items] == [121]
-    assert page.to_json()["items"][0]["derived"] == {"isResolved": False}
+    assert page.to_json()["items"][0]["derived"] == {"isResolved": False, "hasWarningError": True}
 
 
 def test_explain_shows_now(engine):
@@ -319,3 +319,38 @@ def test_action_criteria_on_real_engine(resolver):
     assert run(corrective, m17, comp="comp1") is False
     assert run("[f.failureId for f in target.hasFailures if not f.isResolved]", m17) == [121]
     assert run("Machine(88).riskLevel in [HIGH, MEDIUM, LOW]", m17) is True
+
+
+# ---- 에러가 가리키는 부품 (결정 24) -----------------------------------------
+
+
+def test_error_indicated_comp_follows_the_map(engine, pg):
+    """indicatedComp는 ref.error_component_map 그대로다. error5가 comp4다."""
+    page = engine.aggregate("ErrorEvent", {"groupBy": "errorType,indicatedComp"})
+    got = {i["errorType"]: i["indicatedComp"] for i in page.items}
+    with pg.cursor() as cur:
+        cur.execute("SELECT error_type, comp FROM ref.error_component_map")
+        assert got == dict(cur.fetchall())
+    assert got["error5"] == "comp4"
+
+
+def test_failure_has_warning_error_matches_sql(engine, pg):
+    """고장 24시간 전에 같은 부품을 가리키는 에러가 있는 고장 수. CQ022의 정의와 같다."""
+    page = engine.aggregate(
+        "FailureEvent",
+        {
+            "comp": "comp1",
+            "datetime__gte": "2015-01-01T00:00:00",
+            "datetime__lt": "2016-01-01T00:00:00",
+            "hasWarningError": "true",
+        },
+    )
+    with pg.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM raw.failures f WHERE f.comp = 'comp1' "
+            "AND f.datetime >= '2015-01-01' AND f.datetime < '2016-01-01' "
+            "AND EXISTS (SELECT 1 FROM raw.errors e JOIN ref.error_component_map x "
+            "USING (error_type) WHERE e.machine_id = f.machine_id AND x.comp = f.comp "
+            "AND e.datetime = f.datetime - interval '24 hours')"
+        )
+        assert page.items[0]["count"] == cur.fetchone()[0] == 183

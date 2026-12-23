@@ -64,7 +64,8 @@ Limit = Annotated[str | None, Query(description="페이지 크기. 기본 50, �
 Offset = Annotated[str | None, Query(description="건너뛸 개수. 기본 0")]
 
 FILTERS = (
-    "필터는 `속성=값`, `속성__gte=값`, `속성__lte=값`, `속성__in=값1,값2`다. "
+    "필터는 `속성=값`, `속성__gt=값`(초과), `속성__gte=값`, `속성__lt=값`(미만), `속성__lte=값`, "
+    "`속성__in=값1,값2`다. "
     "파생 속성으로도 거르고 정렬한다. 없는 속성이나 틀린 연산자는 422 INVALID_FILTER."
 )
 
@@ -159,7 +160,7 @@ def sensor_readings(
 AGGREGATE = (
     "`groupBy`로 묶고 `metrics`로 센다. metrics는 `count`, `countDistinct:속성`, `sum:속성`, "
     "`avg:속성`, `min:속성`, `max:속성`을 쉼표로 잇는다(기본 count). 응답 키는 count, avgAge처럼 "
-    "함수와 속성을 이은 이름이고, 그 이름에 `=`, `__gte`, `__lte`를 붙이면 "
+    "함수와 속성을 이은 이름이고, 그 이름에 `=`, `__gt`, `__gte`, `__lt`, `__lte`를 붙이면 "
     "집계 결과를 거른다(having). "
     "`sort`는 groupBy나 metrics 이름이다."
 )

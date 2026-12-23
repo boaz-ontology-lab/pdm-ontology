@@ -35,8 +35,9 @@ Transport = Callable[[str, str, Mapping[str, str], Any], tuple[int, Any]]
 PAGE_ARGS = ("sort", "limit", "offset")
 FILTER_HELP = (
     '필터는 {"속성": "값"}이다. 연산자는 속성 이름 뒤에 붙인다: '
-    '{"age__gte": "15"}, {"datetime__lte": "2016-01-01T06:00:00"}, {"comp__in": "comp1,comp2"}. '
-    "연산자는 __gte, __lte, __in뿐이다(__gt, __lt는 없다). 파생 속성으로도 거를 수 있다."
+    '{"age__gte": "15"}, {"datetime__gt": "2015-12-25T06:00:00"}, {"comp__in": "comp1,comp2"}. '
+    "연산자는 __gt(초과), __gte(이상), __lt(미만), __lte(이하), __in이다. "
+    "파생 속성으로도 거를 수 있다."
 )
 SORT_HELP = "정렬할 속성 이름. 내림차순은 앞에 -를 붙인다. 예: -errorCount7d"
 LIMIT_HELP = "가져올 개수. 기본 50, 최대 500. 결과의 total이 더 크면 offset으로 다음 쪽을 읽는다"
@@ -48,7 +49,7 @@ METRICS_HELP = (
 )
 HAVING_HELP = (
     '집계 결과 조건. 결과 키에 연산자를 붙인다: {"count__gte": "8"}, '
-    '{"maxDatetime__lte": "2015-12-01T00:00:00"}. 연산자는 =, __gte, __lte'
+    '{"maxDatetime__lt": "2015-12-01T00:00:00"}. 연산자는 =, __gt, __gte, __lt, __lte'
 )
 AGG_SORT_HELP = "정렬할 groupBy 속성이나 결과 키. 내림차순은 앞에 -. 예: -count"
 
