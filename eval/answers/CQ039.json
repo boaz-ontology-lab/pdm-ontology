@@ -1,0 +1,15 @@
+{
+  "type": "table",
+  "columns": [
+    "machineId",
+    "comp",
+    "datetime"
+  ],
+  "value": [
+    {
+      "machineId": 88,
+      "comp": "comp4",
+      "datetime": "2015-11-30T06:00:00"
+    }
+  ]
+}

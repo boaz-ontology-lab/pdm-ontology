@@ -1,0 +1,25 @@
+{
+  "type": "table",
+  "columns": [
+    "model",
+    "count"
+  ],
+  "value": [
+    {
+      "model": "model1",
+      "count": 189
+    },
+    {
+      "model": "model2",
+      "count": 168
+    },
+    {
+      "model": "model3",
+      "count": 221
+    },
+    {
+      "model": "model4",
+      "count": 183
+    }
+  ]
+}

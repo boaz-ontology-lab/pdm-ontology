@@ -11,8 +11,8 @@ import pytest
 from test_eval_ontology_tool import FakeApi
 
 from eval.runners import states
-from eval.runners.run import Setup, done_keys, plan, run_one
-from eval.score_cq import grade, report
+from eval.runners.run import Setup, call_cost, done_keys, plan, run_one
+from eval.score_cq import bootstrap, grade, mcnemar, parse_answer, report
 
 
 def fake_model(script):
@@ -146,6 +146,43 @@ def test_plan_skips_write_questions_for_sql_methods():
     assert [t for t in todo if t[1] == "G08"] == [(1, "G08", "S3"), (2, "G08", "S3")]
 
 
+def test_plan_v3_methods():
+    questions = [
+        {"id": "G01", "kind": "read", "user": "venA"},
+        {"id": "G08", "kind": "write", "user": "fw1"},
+        {"id": "CQ001"},  # mgr1: S1R은 S1과 같아 돌리지 않는다
+    ]
+    todo = plan(questions, ["S1", "S2", "S3", "S1R", "S2W"], 1)
+    got = {(q["id"], m) for _, q, m in todo}
+    assert got == {
+        ("G01", "S1"), ("G01", "S2"), ("G01", "S3"), ("G01", "S1R"),
+        ("G08", "S3"), ("G08", "S2W"),
+        ("CQ001", "S1"), ("CQ001", "S2"), ("CQ001", "S3"),
+    }  # fmt: skip
+
+
+def test_call_cost_prefers_openrouter_cost():
+    assert call_cost({"cost": 0.0012, "prompt_tokens": 10}, (1.0, 2.0)) == 0.0012
+    assert call_cost({"prompt_tokens": 1_000_000, "completion_tokens": 500_000}, (0.1, 0.4)) == (
+        pytest.approx(0.3)
+    )
+    assert call_cost({"prompt_tokens": 5}, None) is None
+
+
+def test_run_one_sums_cost(setup):
+    base = fake_model([answer({"type": "machine_set", "value": [17]})])
+
+    def chat(payload):
+        res = base(payload)
+        res["usage"]["cost"] = 0.5
+        return res
+
+    record = run_one(QUESTION, "S3", chat, "m", setup)
+    assert record["cost"] == 0.5 and record["cost_missing"] == 0
+    record = run_one(QUESTION, "S3", fake_model([answer({})]), "m", setup, price=(1.0, 2.0))
+    assert record["cost"] == pytest.approx((100 * 1.0 + 10 * 2.0) / 1e6)
+
+
 def test_done_keys_lets_a_stopped_run_resume(tmp_path):
     out = tmp_path / "r.jsonl"
     out.write_text('{"id": "G01", "method": "S1", "run": 1}\n\n', encoding="utf-8")
@@ -236,6 +273,76 @@ def test_cq_report_by_method_and_level():
         },
     ]
     text = report(results, answers)
-    assert "| S1 | 0/1 | 0/1 | 1/1 | 0 | 10초 | 1.0K |" in text
-    assert "| S3 | 1/1 | 1/1 | 0/1 | 0 | 20초 | 3.0K |" in text
-    assert "| CQ001 | × | ○ |" in text
+    assert "| S1 | 0/1 (0%) | 0/1 | 1/1 | 0 | 10초 | 1.0K | 1 | - |" in text
+    assert "| S3 | 1/1 (100%) | 1/1 | 0/1 | 0 | 20초 | 3.0K | 1 | - |" in text
+    assert "| CQ001 | L1 | × | ○ |" in text
+
+
+TABLE = {
+    "type": "table",
+    "columns": ["comp", "count", "lastReplacedAt"],
+    "value": [
+        {"comp": "comp1", "count": 6, "lastReplacedAt": "2015-12-27T06:00:00"},
+        {"comp": "comp2", "count": 8, "lastReplacedAt": "2015-09-13T06:00:00"},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "ok"),
+    [
+        # 열 이름 대소문자, 밑줄, 행 순서, 시각 표기를 가리지 않는다
+        ('표는 아래와 같다.\n{"type": "table", "value": [{"COMP": "comp2", "count": 8, '
+         '"last_replaced_at": "2015-09-13 06:00"}, {"comp": "comp1", "count": "6", '
+         '"lastReplacedAt": "2015-12-27T06:00:00"}]}', True),
+        ('{"type": "table", "value": [["comp1", 6, "2015-12-27 06:00"], '
+         '["comp2", 8, "2015-09-13 06:00"]]}', True),  # 행이 목록이면 columns 순서
+        ('{"type": "table", "value": [{"comp": "comp1", "count": 6, '
+         '"lastReplacedAt": "2015-12-27T06:00:00"}]}', False),  # 행 하나 빠짐
+    ],
+)  # fmt: skip
+def test_grade_table(answer_text, ok):
+    assert grade(TABLE, answer_text)[0] is ok
+
+
+def test_parse_answer_reads_nested_json():
+    text = '생각...\n{"type": "table", "value": [{"a": 1}]}'
+    assert parse_answer(text) == {"type": "table", "value": [{"a": 1}]}
+
+
+def test_grade_table_with_null_cells():
+    want = {"type": "table", "columns": ["riskLevel", "rule", "comp", "days"],
+            "value": [{"riskLevel": "LOW", "rule": None, "comp": None, "days": None}]}  # fmt: skip
+    assert grade(want, {"type": "table", "value": [{"riskLevel": "LOW"}]})[0] is True
+
+
+def _rec(qid, method, run, ok, cost):
+    value = [1] if ok else [2]
+    return {"id": qid, "method": method, "run": run, "level": "L3", "cost": cost,
+            "answer": {"type": "machine_set", "value": value}, "tool_log": []}  # fmt: skip
+
+
+def test_mcnemar_and_bootstrap():
+    rows = [
+        {"id": f"Q{i}", "method": m, "run": 1, "level": "L3", "ok": ok}
+        for i in range(10)
+        for m, ok in (("S3", True), ("S1", i < 2))
+    ]
+    only_s3, only_s1, p = mcnemar(rows, "S3", "S1", ["L3"])
+    assert (only_s3, only_s1) == (8, 0) and p == pytest.approx(2 / 2**8)
+    point, lo, hi, _ = bootstrap([str(i) for i in range(5)], lambda s: float(len(set(s))), b=200)
+    assert point == 5 and 1 <= lo <= hi <= 5
+
+
+def test_report_hypotheses_and_pairs():
+    answers = {f"Q{i}": {"type": "machine_set", "value": [1]} for i in range(12)}
+    results = []
+    for i in range(12):
+        for run in (1, 2, 3):
+            results.append(_rec(f"Q{i}", "S3", run, True, 0.01))
+            results.append(_rec(f"Q{i}", "S1", run, i % 3 == 0, 0.02))
+    questions = {"Q11": {"id": "Q11", "pair": "Q10"}}
+    text = report(results, answers, questions)
+    assert "H1 지지 (" in text and "H4 지지 (" in text
+    assert "H5 판정 불가" in text  # L4 문항이 없다
+    assert "| Q10 → Q11 | 0/3 → 0/3 | 3/3 → 3/3 |" in text

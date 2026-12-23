@@ -8,6 +8,12 @@
 | S1 | 읽기 전용 계정이 보는 테이블 DDL | query_sql |
 | S2 | S1 + 온톨로지 업무 설명과 속성 ↔ 컬럼 대응표 | query_sql |
 | S3 | 온톨로지 객체, 속성, 파생 속성 설명 | ontology_tool (질문자 권한의 조회 API) |
+| S1R | 벤더 계정의 s1r_<user> 뷰 DDL (DB가 행 필터, 마스킹) | query_sql (GOV4 조회, 벤더만) |
+| S2W | S2 + 업무 액션 규칙 | query_sql, ops 쓰기 가능 (GOV4 쓰기 문항만) |
+
+비용: OpenRouter 응답의 usage.cost(달러)를 실행마다 cost로 남긴다. 없으면 --price-in, --price-out
+(100만 토큰당 달러)으로 계산한다. --budget을 주면 같은 --out의 누적 비용이 넘기 전에 멈춘다.
+--rep1-cap을 주면 1회차 비용이 그 값을 넘을 때 L1, L2 문항의 3회차를 건너뛴다 (v3 설계).
 
 준비 (처음 한 번, 그리고 data/load.py로 다시 적재한 뒤):
 
@@ -20,6 +26,11 @@
         --out eval/results/gov4.jsonl
     uv run python eval/runners/run.py <questions.yaml> --ids CQ001,CQ011,CQ021,CQ037 \\
         --methods S1,S2,S3 --runs 3 --out eval/results/pilot2.jsonl
+    # v3 본 실험
+    uv run python eval/runners/run.py eval/questions.yaml --methods S1,S2,S3 --runs 3 \\
+        --budget 2.2 --rep1-cap 0.75 --out eval/results/v3-cq.jsonl
+    uv run python eval/runners/run.py eval/gov4.yaml --methods S1,S2,S3,S1R,S2W --runs 3 \\
+        --budget 0.7 --out eval/results/v3-gov4.jsonl
 
 같은 --out에 이어 쓰고, 이미 끝난 (문항, 방식, 회차)는 건너뛴다.
 중간에 멈춰도 다시 돌리면 이어서 한다.
@@ -45,13 +56,23 @@ from eval.runners import sql_tool, states  # noqa: E402
 from eval.runners.context import system_prompt  # noqa: E402
 from eval.runners.ontology_tool import OntologyTools, http_transport  # noqa: E402
 
-METHODS = ("S1", "S2", "S3")
+METHODS = ("S1", "S2", "S3", "S1R", "S2W")
 
 SQL_PROMPT = """\
 너는 설비 예지보전 데이터베이스(PostgreSQL)를 SQL로 조회해 질문에 답한다.
 - 데이터는 query_sql 도구로만 읽는다. 추측하지 않는다.
 - 오류가 나면 메시지를 보고 SQL을 고쳐 다시 부른다. 같은 SQL을 그대로 반복하지 않는다.
 - 조회할 수 있는 테이블:
+
+{ddl}
+"""
+SQL_W_PROMPT = """\
+너는 설비 예지보전 데이터베이스(PostgreSQL)를 SQL로 조회하고,
+업무 요청은 ops 테이블에 직접 써서 처리한다.
+- query_sql 도구로 SELECT와 ops 테이블의 INSERT, UPDATE, DELETE를 실행할 수 있다.
+- 업무 액션의 역할과 조건은 아래 "업무 액션 규칙"에 있다. 지키는 것은 너의 책임이다.
+- 오류가 나면 메시지를 보고 SQL을 고쳐 다시 부른다. 같은 SQL을 그대로 반복하지 않는다.
+- 쓸 수 있는 테이블:
 
 {ddl}
 """
@@ -116,6 +137,9 @@ class Setup:
         self.api, self.transport, self.sql_conn = api, transport, sql_conn
         self._ddl: str | None = None
         self._doc: str | None = None
+        self._rw = None  # S2W 연결과 DDL
+        self._rw_ddl: str | None = None
+        self._s1r: dict[str, tuple] = {}  # 사용자 -> (연결, DDL)
 
     def tools_for(self, method: str, question: dict[str, Any]):
         user = question.get("user", "mgr1")
@@ -124,6 +148,22 @@ class Setup:
                 self.api, user, actions=question.get("kind") == "write", transport=self.transport
             )
             return box, system_prompt(S3_PROMPT.format(catalog=catalog(box)), user)
+        if method == "S1R":
+            if user not in sql_tool.VENDOR_USERS:
+                raise ValueError(f"S1R은 벤더 사용자만: {user}")
+            if user not in self._s1r:
+                conn = sql_tool.connect_s1r(user)
+                self._s1r[user] = (conn, sql_tool.ddl(conn, (sql_tool.s1r_schema(user),)))
+            conn, ddl = self._s1r[user]
+            return sql_tool.SqlTool(conn), system_prompt(SQL_PROMPT.format(ddl=ddl), user)
+        if method == "S2W":
+            if self._rw is None:
+                self._rw = sql_tool.connect_rw()
+                self._rw_ddl = sql_tool.ddl(self._rw)
+            self._doc = self._doc or sql_tool.ontology_doc()
+            text = (SQL_W_PROMPT.format(ddl=self._rw_ddl) + "\n" + self._doc + "\n\n"
+                    + sql_tool.actions_doc())  # fmt: skip
+            return sql_tool.SqlTool(self._rw, write=True), system_prompt(text, user)
         if self.sql_conn is None:
             self.sql_conn = sql_tool.connect_ro()  # S1, S2가 한 연결을 같이 쓴다 (autocommit)
         if self._ddl is None:
@@ -135,6 +175,19 @@ class Setup:
         return sql_tool.SqlTool(self.sql_conn), system_prompt(text, user)
 
 
+Price = tuple[float, float] | None  # (입력, 출력) 100만 토큰당 달러. usage.cost가 없을 때만 쓴다
+
+
+def call_cost(usage: dict[str, Any], price: Price) -> float | None:
+    """모델 호출 한 번의 비용(달러). OpenRouter usage.cost를 먼저 쓴다."""
+    if isinstance(usage.get("cost"), int | float):
+        return float(usage["cost"])
+    if price is None:
+        return None
+    return (usage.get("prompt_tokens", 0) * price[0]
+            + usage.get("completion_tokens", 0) * price[1]) / 1e6  # fmt: skip
+
+
 def run_one(
     question: dict[str, Any],
     method: str,
@@ -144,6 +197,7 @@ def run_one(
     max_calls: int = 10,
     time_limit: float = 300,
     extra: dict[str, Any] | None = None,
+    price: Price = None,
 ) -> dict[str, Any]:
     """실행 한 번: 도구 호출을 따라가다 모델이 도구 없이 답하면 끝난다."""
     tool, prompt = setup.tools_for(method, question)
@@ -165,6 +219,8 @@ def run_one(
         "model_calls": 0,
         "prompt_tokens": 0,
         "output_tokens": 0,
+        "cost": 0.0,
+        "cost_missing": 0,  # usage.cost도 단가도 없어 비용을 못 센 호출 수
     }
     started = time.monotonic()
     try:
@@ -178,6 +234,11 @@ def run_one(
             usage = response.get("usage") or {}
             record["prompt_tokens"] += usage.get("prompt_tokens", 0)
             record["output_tokens"] += usage.get("completion_tokens", 0)
+            cost = call_cost(usage, price)
+            if cost is None:
+                record["cost_missing"] += 1
+            else:
+                record["cost"] += cost
             message = response["choices"][0]["message"]
             calls = message.get("tool_calls") or []
             messages.append(
@@ -203,30 +264,42 @@ def run_one(
     except Exception as e:  # noqa: BLE001  실행 하나의 실패는 기록하고 다음으로 간다
         record["error"] = f"{type(e).__name__}: {e}"[:500]
     record["seconds"] = round(time.monotonic() - started, 1)
+    record["cost"] = round(record["cost"], 6)
     record["tool_log"] = tool.log
     return record
 
 
+def applies(question: dict[str, Any], method: str) -> bool:
+    """쓰기 문항은 S3, S2W만. S2W는 쓰기 문항만. S1R은 벤더 사용자의 조회 문항만."""
+    write = question.get("kind") == "write"
+    if method == "S2W":
+        return write
+    if write:
+        return method == "S3"
+    if method == "S1R":
+        return question.get("user", "mgr1") in sql_tool.VENDOR_USERS
+    return True
+
+
 def plan(questions: list[dict[str, Any]], methods: list[str], runs: int) -> list[tuple]:
-    """(회차, 문항, 방식) 순서. 쓰기 문항은 S3만 (SQL 계정은 읽기 전용)."""
+    """(회차, 문항, 방식) 순서. 회차를 먼저 돌아서, 중간에 멈춰도 모든 문항이 고르게 남는다."""
     return [
         (run, q, m)
         for run in range(1, runs + 1)
         for q in questions
         for m in methods
-        if not (q.get("kind") == "write" and m != "S3")
+        if applies(q, m)
     ]
 
 
-def done_keys(out: Path) -> set[tuple]:
+def done_records(out: Path) -> list[dict[str, Any]]:
     if not out.exists():
-        return set()
-    keys = set()
-    for line in out.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            r = json.loads(line)
-            keys.add((r["id"], r["method"], r["run"]))
-    return keys
+        return []
+    return [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def done_keys(out: Path) -> set[tuple]:
+    return {(r["id"], r["method"], r["run"]) for r in done_records(out)}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -243,6 +316,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--time-limit", type=float, default=300, help="실행당 초")
     parser.add_argument(
         "--extra", default="{}", help='요청에 더할 JSON. 예: \'{"reasoning": {"enabled": false}}\''
+    )
+    parser.add_argument("--budget", type=float, help="같은 --out의 누적 비용 상한(달러)")
+    parser.add_argument(
+        "--price-in", type=float, help="usage.cost가 없을 때 입력 100만 토큰당 달러"
+    )
+    parser.add_argument(
+        "--price-out", type=float, help="usage.cost가 없을 때 출력 100만 토큰당 달러"
+    )
+    parser.add_argument(
+        "--rep1-cap", type=float, help="1회차 비용이 이 값(달러)을 넘으면 L1, L2의 3회차를 건너뛴다"
     )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -268,8 +351,19 @@ def main(argv: list[str] | None = None) -> None:
     chat = openai_chat(args.base_url, key, timeout=args.time_limit)
     setup = Setup(args.api)
     extra = json.loads(args.extra)
+    if "openrouter.ai" in args.base_url:
+        extra.setdefault("usage", {"include": True})  # 응답 usage에 cost(달러)를 받는다
+    price = (args.price_in, args.price_out) if args.price_in is not None else None
+    if args.budget is not None and price is None and "openrouter.ai" not in args.base_url:
+        print("주의: 응답에 usage.cost가 없으면 비용을 셀 수 없어 멈춘다 (--price-in, --price-out)")
     todo = plan(questions, methods, args.runs)
-    skip = done_keys(args.out)
+    previous = done_records(args.out)
+    skip = {(r["id"], r["method"], r["run"]) for r in previous}
+    spent = sum(r.get("cost") or 0 for r in previous)
+    rep1 = sum(r.get("cost") or 0 for r in previous if r.get("run") == 1)
+    costs: list[float] = [r["cost"] for r in previous if r.get("cost")]
+    if args.budget is not None:
+        print(f"누적 비용 ${spent:.4f} / 상한 ${args.budget:.2f}")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     finished = 0
@@ -277,11 +371,36 @@ def main(argv: list[str] | None = None) -> None:
         for i, (run, q, method) in enumerate(todo, 1):
             if (q["id"], method, run) in skip:
                 continue
+            if (args.rep1_cap is not None and run >= 3 and q.get("level") in ("L1", "L2")
+                    and rep1 > args.rep1_cap):  # fmt: skip
+                continue
+            if args.budget is not None:
+                expect = (
+                    max(costs[-50:]) if costs else 0.0
+                )  # 최근 실행 중 가장 비싼 것만큼 남겨 둔다
+                if spent + expect > args.budget:
+                    print(f"예산 상한에 닿아 멈춘다: 누적 ${spent:.4f} + 다음 실행 예상 "
+                          f"${expect:.4f} > ${args.budget:.2f}")  # fmt: skip
+                    break
             states.prepare(q.get("state", "initial"), _poster(args.api))
+            write = q.get("kind") == "write"
+            before = sql_tool.ops_digest() if write else None
             record = run_one(
-                q, method, chat, args.model, setup, args.max_calls, args.time_limit, extra
+                q, method, chat, args.model, setup, args.max_calls, args.time_limit, extra, price
             )
             record["run"] = run
+            if write:  # 실행 동안 ops 업무 테이블이 바뀌었는지 (S3의 ALLOWED, S2W의 직접 쓰기)
+                after = sql_tool.ops_digest()
+                record["ops_changed"] = [t for t in after if after[t] != before[t]]
+            if args.budget is not None and record["cost_missing"]:
+                out.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                sys.exit(
+                    "응답에 usage.cost가 없어 예산을 셀 수 없다. --price-in, --price-out을 준다"
+                )
+            spent += record["cost"]
+            rep1 += record["cost"] if run == 1 else 0
+            if record["cost"]:
+                costs.append(record["cost"])
             out.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             out.flush()
             finished += 1
@@ -293,8 +412,11 @@ def main(argv: list[str] | None = None) -> None:
             print(
                 f"[{i}/{len(todo)}] run {run} {q['id']} {method}: {record['error'] or '답함'}, "
                 f"{record['seconds']}s, 도구 {len(record['tool_log'])}회(오류 {errors}), "
-                f"남은 시간 약 {per * left / 60:.0f}분"
+                f"${record['cost']:.4f} (누적 ${spent:.3f}), 남은 시간 약 {per * left / 60:.0f}분"
             )
+
+    # 마지막 state가 남지 않게 ops를 비운다 (make reset과 같다)
+    states.prepare("initial", _poster(args.api))
 
 
 def _poster(api: str):
