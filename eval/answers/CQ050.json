@@ -1,0 +1,17 @@
+{
+  "type": "table",
+  "columns": [
+    "vendorId",
+    "count"
+  ],
+  "value": [
+    {
+      "vendorId": 1,
+      "count": 357
+    },
+    {
+      "vendorId": 2,
+      "count": 404
+    }
+  ]
+}

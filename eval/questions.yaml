@@ -36,6 +36,8 @@
 #   note             온톨로지가 아직 잘 답하지 못할 것으로 보이는 질문의 메모. 실험 입력에는 넣지 않는다
 #   pair             (v3) 같은 질문을 다른 state에서 묻는 짝 문항 id. 채점에서 짝끼리 나란히 본다
 #   reviewer         A, C 검토 뒤 채운다
+#   heldout          (v3 재실험) true면 시스템을 고치기 전에 써서 고정한 문항. 고친 뒤 일반화를 본다
+#   v3_text          (v3 재실험) 문구를 고치기 전의 text. interpretation과 정답은 바꾸지 않았다
 
 # ---------------------------------------------------------------------------
 # L1. 객체 하나만 조회, 필터
@@ -304,7 +306,8 @@
 
 - id: CQ024
   level: L3
-  text: "같은 부품이 30일 안에 두 번 고장 난 적이 있는 설비는?"
+  text: "같은 부품이 30일 이내(30일 포함)에 두 번 고장 난 적이 있는 설비는?"
+  v3_text: "같은 부품이 30일 안에 두 번 고장 난 적이 있는 설비는?"
   interpretation: "같은 설비, 같은 comp의 FailureEvent 두 건 사이 간격이 0초 초과 30일 이하인 때가 있는 설비. datetime <= now"
   answer_type: machine_set
   state: initial
@@ -337,7 +340,8 @@
 
 - id: CQ027
   level: L3
-  text: "설비 17이 2015-11-27에 comp2 고장 나기 직전 24시간 동안 평균 진동은 얼마였나?"
+  text: "설비 17이 2015-11-27에 comp2 고장 나기 전 24시간 동안 평균 진동은 얼마였나? 고장 시각의 측정값은 빼고, 고장 24시간 전 시각의 측정값은 넣는다."
+  v3_text: "설비 17이 2015-11-27에 comp2 고장 나기 직전 24시간 동안 평균 진동은 얼마였나?"
   interpretation: "설비 17의 2015-11-27 comp2 FailureEvent 시각을 t라 할 때 t - 24시간 <= datetime < t 인 sensorReadings.vibration 평균 (24개 측정값)"
   answer_type: number
   state: initial
@@ -348,7 +352,8 @@
 
 - id: CQ028
   level: L3
-  text: "2015년에 교체한 지 30일도 안 된 부품이 다시 고장 난 설비는?"
+  text: "2015년에 난 고장 중, 같은 부품을 교체한 지 30일이 안 돼 다시 고장 난 경우가 있는 설비는? 교체는 2015년 이전 것도 본다."
+  v3_text: "2015년에 교체한 지 30일도 안 된 부품이 다시 고장 난 설비는?"
   interpretation: "2015년 FailureEvent 중 같은 설비, 같은 comp의 Maintenance가 있고, 교체 시각부터 고장 시각까지의 간격이 0초 초과 30일 미만인 설비. 교체 기록은 2015년 이전 것도 본다"
   note: "v3에서 기간을 최근 90일에서 2015년으로 바꿨다. 최근 90일이면 정답이 빈 목록이라 변별력이 없다"
   answer_type: machine_set
@@ -381,6 +386,87 @@
   author: B
   reviewer: null
   note: "시계열 조회는 설비 하나씩이라 S3는 100대를 다 보려면 최대 호출 횟수를 넘는다"
+
+# ---------------------------------------------------------------------------
+# L3 추가 (v3 재실험, held-out). 2026-12-23, 시스템(API, 온톨로지)을 고치기 전에 쓰고 고정했다.
+# 고친 뒤 원래 L3에서만 좋아졌는지, 처음 보는 문항에서도 좋아졌는지를 가른다.
+
+- id: CQ045
+  level: L3
+  text: "2015년에 comp2를 가장 많이 교체한 설비는?"
+  interpretation: "2015년 Maintenance 중 comp = comp2를 설비별로 세어 가장 많은 설비. 동률이면 모두"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ045.sql
+  origin: human
+  author: C
+  heldout: true
+
+- id: CQ046
+  level: L3
+  text: "model4 설비 중 최근 30일 동안 에러가 한 건도 없었던 설비는?"
+  interpretation: "model = model4인 설비 중 최근 30일 ErrorEvent가 0건인 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ046.sql
+  origin: human
+  author: C
+  heldout: true
+
+- id: CQ047
+  level: L3
+  text: "최근 14일 동안 평균 회전수가 가장 낮았던 설비는?"
+  interpretation: "최근 14일 sensorReadings.rotate 평균이 가장 작은 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ047.sql
+  origin: human
+  author: C
+  heldout: true
+
+- id: CQ048
+  level: L3
+  text: "2015년에 comp3 이상을 알리는 에러가 가장 많이 난 설비는?"
+  interpretation: "2015년 ErrorEvent 중 indicates로 comp3을 가리키는 에러를 설비별로 세어 가장 많은 설비. 동률이면 모두"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ048.sql
+  origin: human
+  author: C
+  heldout: true
+
+- id: CQ049
+  level: L3
+  text: "최근 7일 안에 comp1 이상을 알리는 에러가 났는데, 그 마지막 에러 뒤로 아직 comp1을 교체하지 않은 설비는?"
+  interpretation: "최근 7일 ErrorEvent 중 indicates로 comp1을 가리키는 에러가 있는 설비에서, 그 에러 중 마지막 시각 뒤(초과) now까지 comp1 Maintenance가 없는 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ049.sql
+  origin: human
+  author: C
+  heldout: true
+
+- id: CQ050
+  level: L3
+  text: "벤더별로 2015년에 납품한 설비의 고장이 몇 건씩 났나?"
+  interpretation: "2015년 FailureEvent를 고장 난 설비를 납품한 Vendor별로 센다. 열: vendorId, count"
+  answer_type: table
+  state: initial
+  reference_sql: eval/reference/CQ050.sql
+  origin: human
+  author: C
+  heldout: true
+
+- id: CQ051
+  level: L3
+  text: "2015년 하반기에 네 부품(comp1~comp4)이 모두 한 번 이상 고장 난 설비는?"
+  interpretation: "2015-07-01 00:00 <= datetime < 2016-01-01 00:00 FailureEvent의 서로 다른 comp가 4개인 설비"
+  answer_type: machine_set
+  state: initial
+  reference_sql: eval/reference/CQ051.sql
+  origin: human
+  author: C
+  heldout: true
 
 # ---------------------------------------------------------------------------
 # L4. 업무 규칙, 파생 속성, 액션 이후 상태
