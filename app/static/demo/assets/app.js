@@ -41,9 +41,12 @@ const localTime = (iso, full = false) => {
 const lockIcon = icon('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>');
 const lock = `<span class="masked">${icon('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>')}비공개</span>`;
 
-async function api(path, { method = "GET", body, user = state.user } = {}) {
+// 화면 조회는 그 화면의 signal로 묶는다. 새 화면이 열리면 route()가 이전 화면의 요청을 끊어서,
+// 늦게 온 이전 사용자의 응답이 새 화면을 덮지 못한다 (액션 POST는 끊지 않는다)
+async function api(path, { method = "GET", body, user = state.user, signal = method === "GET" ? state.signal : undefined } = {}) {
   const res = await fetch(path, {
     method,
+    signal,
     headers: { "X-User-Id": user, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -63,6 +66,12 @@ function toast(text) {
   document.body.append(el); setTimeout(() => el.remove(), 2600);
 }
 
+// 주소를 바꾸면 hashchange가 화면을 그린다. 주소가 같을 때만 직접 그린다 (두 번 그리면 알림이 사라진다)
+function go(hash) {
+  if (hash && location.hash !== hash) location.hash = hash;
+  else route();
+}
+
 // 액션을 보내고 결과를 다음 화면 위에 띄운다. 거부도 감사 로그 번호가 있다
 async function act(name, body, back) {
   const r = await api(`/actions/${name}`, { method: "POST", body });
@@ -76,8 +85,7 @@ async function act(name, body, back) {
     actionId: d.actionId,
   };
   closeDialog();
-  if (back) location.hash = back;
-  route();
+  go(back);
 }
 
 function noticeHtml() {
@@ -250,7 +258,9 @@ async function machine(id, params) {
     items(`/objects/WorkOrder?machineId=${id}&sort=-workOrderId&limit=10`),
     items(`/objects/InspectionRequest?machineId=${id}&sort=-inspectionRequestId&limit=5`),
   ]);
-  const openComps = failures.filter((f) => !f.derived.isResolved).map((f) => f.properties.comp);
+  // 서버의 hasUncoveredFailure와 같은 기준: 미해결이고, 그 고장을 고치는 진행 중 작업지시가 없는 고장
+  const covered = new Set(wos.filter((w) => w.properties.status === "OPEN" && w.properties.failureId != null).map((w) => String(w.properties.failureId)));
+  const openComps = failures.filter((f) => !f.derived.isResolved && !covered.has(String(f.id))).map((f) => f.properties.comp);
   const why = {
     DOWN: `작업지시가 걸리지 않은 미해결 고장이 있습니다 (${openComps.join(", ")})`,
     MAINTENANCE: "진행 중인 작업지시가 있습니다",
@@ -551,8 +561,7 @@ function switchUser(id) {
   document.getElementById("user-select").value = id;
   const u = state.users.find((x) => x.id === id);
   toast(`${u?.properties.name || id} · ${ROLE[u?.properties.role] || ""}(으)로 전환했습니다`);
-  if (u?.properties.role === "VENDOR") location.hash = "#/";
-  route();
+  go(u?.properties.role === "VENDOR" ? "#/" : null);
 }
 
 async function route() {
@@ -564,9 +573,13 @@ async function route() {
   const [path, qs] = (location.hash.slice(1) || "/").split("?");
   const params = new URLSearchParams(qs || "");
   const parts = path.split("/").filter(Boolean);
-  renderNav(path);
+  state.ctrl?.abort();
+  const ctrl = new AbortController();
+  state.ctrl = ctrl; state.signal = ctrl.signal;
+  const stale = () => state.ctrl !== ctrl;
   view.innerHTML = `<div class="loading" role="status">불러오는 중</div>`;
   try {
+    await renderNav(path);
     if (parts[0] === "machines" && parts[1]) await machine(parts[1], params);
     else if (vendor) await vendorHome();
     else if (parts[0] === "machines") await machineList(params);
@@ -575,8 +588,10 @@ async function route() {
     else if (parts[0] === "audit") await audit(parts[1], params);
     else await overview();
   } catch (err) {
+    if (stale()) return;
     view.innerHTML = `<section class="panel"><div class="empty">화면을 불러오지 못했습니다. API 서버가 켜져 있는지 확인하세요.<br><span class="code">${esc(err.message)}</span></div></section>`;
   }
+  if (stale()) return;
   view.querySelectorAll("tr[data-href]").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a,button")) location.hash = tr.dataset.href; }));
   document.title = `${view.querySelector("h1")?.textContent || "PdM"} · ${vendor ? "PdM 협력사 포털" : "PdM 설비보전"}`;
 }
