@@ -1,6 +1,6 @@
-<mxfile host="Electron">
+<mxfile host="app.diagrams.net">
   <diagram id="ontology-draft" name="객체와 링크 초안">
-    <mxGraphModel dx="1614" dy="1374" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
+    <mxGraphModel dx="2669" dy="1640" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -17,16 +17,16 @@
           <mxGeometry height="148" width="320" y="30" as="geometry" />
         </mxCell>
         <mxCell id="error" parent="1" style="swimlane;html=1;startSize=30;rounded=1;arcSize=6;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;collapsible=0;" value="&lt;b&gt;ErrorEvent (에러)&lt;/b&gt;" vertex="1">
-          <mxGeometry height="178" width="300" x="960" y="20" as="geometry" />
+          <mxGeometry height="232" width="300" x="960" y="20" as="geometry" />
         </mxCell>
-        <mxCell id="error_body" parent="error" style="text;html=1;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;whiteSpace=wrap;fontSize=12;fillColor=#ffffff;" value="&lt;font color=&quot;#888888&quot;&gt;&lt;i&gt;출처: PdM_errors.csv&lt;/i&gt;&lt;/font&gt;&lt;br&gt;&lt;b&gt;errorEventId&lt;/b&gt; (PK, 적재 시 생성)&lt;br&gt;datetime&lt;br&gt;machineId&lt;br&gt;errorType (error1~5) &lt;font color=&quot;#888888&quot;&gt;원본 컬럼명 errorID&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#888888&quot;&gt;3,919건. 고장이 아닌 경고성 이벤트&lt;/font&gt;" vertex="1">
-          <mxGeometry height="148" width="300" y="30" as="geometry" />
+        <mxCell id="error_body" parent="error" style="text;html=1;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;whiteSpace=wrap;fontSize=12;fillColor=#ffffff;" value="&lt;font color=&quot;#888888&quot;&gt;&lt;i&gt;출처: PdM_errors.csv&lt;/i&gt;&lt;/font&gt;&lt;br&gt;&lt;b&gt;errorEventId&lt;/b&gt; (PK, 적재 시 생성)&lt;br&gt;datetime&lt;br&gt;machineId&lt;br&gt;errorType (error1~5) &lt;font color=&quot;#888888&quot;&gt;원본 컬럼명 errorID&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#2e7d32&quot;&gt;&lt;i&gt;파생 속성&lt;/i&gt;&lt;/font&gt;&lt;br&gt;&lt;font color=&quot;#2e7d32&quot;&gt;indicatedComp: 에러가 가리키는 부품 (indicates)&lt;br&gt;&amp;nbsp;&amp;nbsp;error1→comp1, error2·3→comp2,&lt;br&gt;&amp;nbsp;&amp;nbsp;error4→comp3, error5→comp4&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#888888&quot;&gt;3,919건. 고장이 아닌 경고성 이벤트&lt;/font&gt;" vertex="1">
+          <mxGeometry height="202" width="300" y="30" as="geometry" />
         </mxCell>
         <mxCell id="failure" parent="1" style="swimlane;html=1;startSize=30;rounded=1;arcSize=6;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;collapsible=0;" value="&lt;b&gt;FailureEvent (고장)&lt;/b&gt;" vertex="1">
-          <mxGeometry height="216" width="300" x="960" y="260" as="geometry" />
+          <mxGeometry height="258" width="300" x="960" y="260" as="geometry" />
         </mxCell>
-        <mxCell id="failure_body" parent="failure" style="text;html=1;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;whiteSpace=wrap;fontSize=12;fillColor=#ffffff;" value="&lt;font color=&quot;#888888&quot;&gt;&lt;i&gt;출처: PdM_failures.csv&lt;/i&gt;&lt;/font&gt;&lt;br&gt;&lt;b&gt;failureId&lt;/b&gt; (PK, 적재 시 생성)&lt;br&gt;datetime&lt;br&gt;machineId&lt;br&gt;comp (comp1~4: 고장 난 부품) &lt;font color=&quot;#888888&quot;&gt;원본 컬럼명 failure&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#2e7d32&quot;&gt;isResolved: resolvedBy로 이어진 교체 기록이 있는가&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#888888&quot;&gt;761건&lt;/font&gt;" vertex="1">
-          <mxGeometry height="186" width="300" y="30" as="geometry" />
+        <mxCell id="failure_body" parent="failure" style="text;html=1;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;whiteSpace=wrap;fontSize=12;fillColor=#ffffff;" value="&lt;font color=&quot;#888888&quot;&gt;&lt;i&gt;출처: PdM_failures.csv&lt;/i&gt;&lt;/font&gt;&lt;br&gt;&lt;b&gt;failureId&lt;/b&gt; (PK, 적재 시 생성)&lt;br&gt;datetime&lt;br&gt;machineId&lt;br&gt;comp (comp1~4: 고장 난 부품) &lt;font color=&quot;#888888&quot;&gt;원본 컬럼명 failure&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#2e7d32&quot;&gt;isResolved: resolvedBy로 이어진 교체 기록이 있는가&lt;/font&gt;&lt;br&gt;&lt;font color=&quot;#2e7d32&quot;&gt;hasWarningError: 고장 정확히 24시간 전에 같은 부품을 가리키는 에러가 있는가&lt;/font&gt;&lt;br&gt;&lt;br&gt;&lt;font color=&quot;#888888&quot;&gt;761건&lt;/font&gt;" vertex="1">
+          <mxGeometry height="228" width="300" y="30" as="geometry" />
         </mxCell>
         <mxCell id="maint" parent="1" style="swimlane;html=1;startSize=30;rounded=1;arcSize=6;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;collapsible=0;" value="&lt;b&gt;Maintenance (정비, 부품 교체)&lt;/b&gt;" vertex="1">
           <mxGeometry height="250" width="300" x="960" y="540" as="geometry" />
