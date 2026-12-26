@@ -253,9 +253,17 @@ def test_openapi_lists_routes(client):
 
 
 def test_demo_page_is_served_without_user_and_hidden_from_openapi(client):
-    """/demo는 데모 대본을 버튼으로 옮긴 페이지다. 사용자 헤더 없이 열리고 API 문서에는 없다."""
+    """/demo는 설비보전 화면, /demo/legacy는 장면 버튼 콘솔이다.
+
+    둘 다 사용자 헤더 없이 열리고 API 문서에는 없다.
+    """
     res = client.get("/demo")
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/html")
-    assert "/actions/" in res.text
-    assert "/demo" not in client.get("/openapi.json").json()["paths"]
+    assert "/demo/assets/app.js" in res.text
+    script = client.get("/demo/assets/app.js")
+    assert script.status_code == 200 and "/actions/" in script.text
+    legacy = client.get("/demo/legacy")
+    assert legacy.status_code == 200 and "/actions/" in legacy.text
+    paths = client.get("/openapi.json").json()["paths"]
+    assert not any(p.startswith("/demo") for p in paths)

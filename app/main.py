@@ -20,6 +20,7 @@ from pathlib import Path
 import psycopg
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.action import db_store
 from app.action.db_store import DbStore
@@ -33,7 +34,9 @@ from app.engine.query import QueryError
 from app.engine.router import router as query_router
 from app.policy.policy import load_policy, load_visibility
 
-DEMO_PAGE = Path(__file__).parent / "static" / "demo.html"
+STATIC = Path(__file__).parent / "static"
+DEMO_PAGE = STATIC / "demo" / "index.html"  # 설비보전 화면 (assets는 /demo/assets)
+LEGACY_DEMO_PAGE = STATIC / "demo.html"  # 장면 버튼으로 요청을 보내는 이전 데모 콘솔
 
 
 def create_app(sessions: SessionFactory) -> FastAPI:
@@ -49,8 +52,15 @@ def create_app(sessions: SessionFactory) -> FastAPI:
 
     @app.get("/demo", include_in_schema=False)
     def demo_page() -> FileResponse:
-        # 데모 1, 2, 3 시나리오를 장면 버튼으로 옮긴 페이지. 같은 API를 브라우저에서 부른다
+        # 실제 설비보전 시스템처럼 만든 화면. 같은 조회, 액션 API를 브라우저에서 부른다
         return FileResponse(DEMO_PAGE)
+
+    @app.get("/demo/legacy", include_in_schema=False)
+    def legacy_demo_page() -> FileResponse:
+        # 데모 1, 2, 3 시나리오를 장면 버튼으로 옮긴 이전 콘솔
+        return FileResponse(LEGACY_DEMO_PAGE)
+
+    app.mount("/demo/assets", StaticFiles(directory=STATIC / "demo" / "assets"), name="demo-assets")
 
     return app
 
