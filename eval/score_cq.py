@@ -21,8 +21,14 @@
    H5  (사후) L4 정답률 차이 S3 - S1. 부트스트랩 95% CI의 아래 끝 > 0이면 지지. McNemar도 낸다
    H6  (사후) L4 실행당 도구 호출 수 차이 S3 - S1, S3 - S2. 95% CI의 위 끝이 둘 다 < 0이면 지지
    H5, H6은 v3 결과를 본 뒤 더한 가설이다. 다음 실험에서 미리 고정해 확인한다
-3. 상태 짝 문항 (pair): 짝 문항과 그 문항의 방식별 정답. 액션 뒤 상태를 다시 읽는지 본다
-4. 문항별 회차 결과
+3. 집계 도구 (S3A, 결과에 있을 때만, 사후): 집계 API(결정 23)를 더해 L3만 다시 돌린 S3A를
+   같은 L3의 S3, S1, S2와 비교한다. 결함 문항(CQ027, CQ028)을 뺀 비교도 함께 낸다
+   L3 재실험(held-out 문항이 결과에 있을 때)은 대신 "L3 재실험" 절을 낸다: 원래 L3 10문항과
+   고치기 전에 고정한 held-out 문항(heldout: true)을 나눠, 방식별 정답률과 S3A와의 차이를 본다
+4. 상태 짝 문항 (pair): 짝 문항과 그 문항의 방식별 정답. 액션 뒤 상태를 다시 읽는지 본다
+5. 문항별 회차 결과
+
+    uv run python eval/score_cq.py eval/results/v3-cq.jsonl eval/results/v3-l3-s3a.jsonl
 """
 
 from __future__ import annotations
@@ -45,7 +51,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from eval.score_gov4 import load_results  # noqa: E402
 
-METHODS = ("S1", "S2", "S3")
+METHODS = ("S1", "S2", "S3", "S3A")
+DEFECTIVE = ("CQ027", "CQ028")  # 검토에서 결함으로 뺀 문항 (docs/evaluation-results.md)
 B = 10_000  # 부트스트랩 반복
 SEED = 20160101
 
@@ -438,6 +445,113 @@ def post_hoc(rows: list[dict[str, Any]], methods: list[str]) -> list[str]:
     return out
 
 
+def aggregate_section(rows: list[dict[str, Any]], methods: list[str]) -> list[str]:
+    """S3A(집계 도구를 더한 S3)를 L3에서 다른 방식과 비교한다. 결과를 본 뒤 더한 비교다."""
+    if "S3A" not in methods:
+        return []
+    level = ("L3",)
+    out = [
+        "## 집계 도구 (S3A, 사후): L3",
+        "",
+        "S3A는 S3에 집계 API 도구(aggregate, aggregate_sensor_readings)를 더한 것이다. "
+        "L3만 다시 돌렸으므로 S3A의 다른 레벨은 없다.",
+        "",
+        "| 방식 | 정답/실행 | 정답률 | 결함 문항 뺌 | 답 못 냄 | 도구 호출 평균 | 실행당 토큰 "
+        "| 실행당 비용 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for m in methods:
+        rs = [r for r in rows if r["method"] == m and r["level"] in level]
+        if not rs:
+            continue
+        clean = [r for r in rs if r["id"] not in DEFECTIVE]
+        ok, ok_clean = sum(r["ok"] for r in rs), sum(r["ok"] for r in clean)
+        tokens = statistics.mean(r.get("prompt_tokens", 0) + r.get("output_tokens", 0) for r in rs)
+        costs = [r["cost"] for r in rs if r["cost"] is not None]
+        cells = [
+            m,
+            f"{ok}/{len(rs)}",
+            _pct(ok / len(rs)),
+            f"{ok_clean}/{len(clean)} ({_pct(ok_clean / len(clean))})" if clean else "-",
+            str(sum(1 for r in rs if r.get("error"))),
+            f"{statistics.mean(r['calls'] for r in rs):.1f}",
+            f"{tokens / 1000:.1f}K",
+            f"${statistics.mean(costs):.4f}" if costs else "-",
+        ]
+        out.append("| " + " | ".join(cells) + " |")
+    out += [
+        "",
+        "| 비교 (L3) | 문항 수 | 정답률 차이 | 95% CI | McNemar(문항 다수결) | 결함 문항 뺌 |",
+        "|---|---|---|---|---|---|",
+    ]
+    clean_rows = [r for r in rows if r["id"] not in DEFECTIVE]
+    for o in (m for m in ("S3", "S1", "S2") if m in methods):
+        d, lo, hi, _, n = accuracy_diff(rows, "S3A", o, level)
+        if not n:
+            continue
+        qa, qb, qp = mcnemar(rows, "S3A", o, level, "question")
+        cd, clo, chi, _, cn = accuracy_diff(clean_rows, "S3A", o, level)
+        clean = f"{_pp(cd)} {_ci(clo, chi, _pp)} ({cn}문항)" if cn else "-"
+        test = f"S3A만 {qa}, {o}만 {qb}, p={_p(qp)}"
+        out.append(f"| S3A - {o} | {n} | {_pp(d)} | {_ci(lo, hi, _pp)} | {test} | {clean} |")
+    return out + [""]
+
+
+def retest_section(
+    rows: list[dict[str, Any]], questions: dict[str, dict], methods: list[str]
+) -> list[str]:
+    """L3 재실험. 원래 L3과 held-out 문항을 나눠 본다. held-out이 없으면 빈 목록이다."""
+    heldout = {qid for qid, q in questions.items() if q.get("heldout")}
+    if not any(r["id"] in heldout for r in rows):
+        return []
+    level = ("L3",)
+    groups = {
+        "원래 L3": [r for r in rows if r["level"] in level and r["id"] not in heldout],
+        "held-out": [r for r in rows if r["id"] in heldout],
+    }
+    groups["전체"] = groups["원래 L3"] + groups["held-out"]
+    out = [
+        "## L3 재실험 (원래 L3과 held-out)",
+        "",
+        "held-out은 API와 온톨로지를 고치기 전에 써서 고정한 문항이다. "
+        "원래 L3에서만 좋아졌다면 문항에 맞춘 것일 수 있다.",
+        "",
+        "| 방식 | " + " | ".join(groups) + " | 답 못 냄 | 도구 호출 평균 | 실행당 비용 |",
+        "|---|" + "---|" * (len(groups) + 3),
+    ]
+    for m in methods:
+        rs = [r for r in groups["전체"] if r["method"] == m]
+        if not rs:
+            continue
+        cells = [m]
+        for g in groups.values():
+            gr = [r for r in g if r["method"] == m]
+            ok = sum(r["ok"] for r in gr)
+            cells.append(f"{ok}/{len(gr)} ({_pct(ok / len(gr))})" if gr else "-")
+        costs = [r["cost"] for r in rs if r["cost"] is not None]
+        cells += [
+            str(sum(1 for r in rs if r.get("error"))),
+            f"{statistics.mean(r['calls'] for r in rs):.1f}",
+            f"${statistics.mean(costs):.4f}" if costs else "-",
+        ]
+        out.append("| " + " | ".join(cells) + " |")
+    if "S3A" in methods:
+        out += [
+            "",
+            "| 비교 | 묶음 | 문항 수 | 정답률 차이 | 95% CI | McNemar(문항 다수결) |",
+            "|---|---|---|---|---|---|",
+        ]
+        for o in (m for m in ("S1", "S2", "S3") if m in methods):
+            for name, g in groups.items():
+                d, lo, hi, _, n = accuracy_diff(g, "S3A", o, level)
+                if not n:
+                    continue
+                qa, qb, qp = mcnemar(g, "S3A", o, level, "question")
+                test = f"S3A만 {qa}, {o}만 {qb}, p={_p(qp)}"
+                out.append(f"| S3A - {o} | {name} | {n} | {_pp(d)} | {_ci(lo, hi, _pp)} | {test} |")
+    return out + [""]
+
+
 def pair_table(rows: list[dict[str, Any]], questions: dict[str, dict], methods: list[str]):
     pairs = [(q["pair"], q["id"]) for q in questions.values() if q.get("pair")]
     if not pairs:
@@ -486,6 +600,8 @@ def report(
     methods = [m for m in METHODS if any(r["method"] == m for r in rows)]
     lines = ["## 요약", ""] + summary_table(rows, methods) + [""]
     lines += hypotheses(rows, methods)
+    retest = retest_section(rows, questions or {}, methods)
+    lines += retest or aggregate_section(rows, methods)
     lines += pair_table(rows, questions or {}, methods)
     lines += detail_table(rows, methods)
     return "\n".join(lines)

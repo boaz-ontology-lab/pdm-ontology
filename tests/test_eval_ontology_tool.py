@@ -183,3 +183,70 @@ def test_common_context_fixes_now_for_every_method():
     prompt = system_prompt("SQL로 답한다", "venA")
     assert prompt.startswith(COMMON_CONTEXT)
     assert "2016-01-01 06:00" in prompt and "벤더 A" in prompt and prompt.endswith("SQL로 답한다")
+
+
+# ---- 집계 도구 (S3A, 결정 23) ----------------------------------------------
+
+
+def test_aggregate_tools_only_when_asked(api):
+    box = OntologyTools.from_api("http://unused", "mgr1", transport=api, aggregates=True)
+    assert names(box)[-2:] == ["aggregate", "aggregate_sensor_readings"]
+    assert "aggregate" not in names(OntologyTools.from_api("http://u", "mgr1", transport=api))
+
+
+def test_aggregate_arguments_become_one_query(api):
+    box = OntologyTools.from_api("http://unused", "mgr1", transport=api, aggregates=True)
+    box.call(
+        "aggregate",
+        {
+            "object_type": "Machine",
+            "group_by": ["model"],
+            "metrics": ["count", "avg:age"],
+            "filters": {"age__gte": "10"},
+            "having": {"count__gte": 2},
+            "sort": "-count",
+            "limit": 5,
+        },
+    )
+    method, path, query, _ = api.requests[-1]
+    assert (method, path) == ("GET", "/aggregates/Machine")
+    assert query == {
+        "age__gte": "10",
+        "count__gte": "2",
+        "groupBy": "model",
+        "metrics": "count,avg:age",
+        "sort": "-count",
+        "limit": "5",
+    }
+
+
+def test_aggregate_sensor_readings_query(api):
+    box = OntologyTools.from_api("http://unused", "mgr1", transport=api, aggregates=True)
+    box.call(
+        "aggregate_sensor_readings",
+        {
+            "group_by": ["machineId"],
+            "metrics": "avg:vibration",
+            "machine_ids": [1, 2],
+            "from": "2015-12-25T06:00:00",
+            "sort": "-avgVibration",
+        },
+    )
+    method, path, query, _ = api.requests[-1]
+    assert path == "/aggregates/Machine/sensorReadings"
+    assert query == {
+        "groupBy": "machineId",
+        "metrics": "avg:vibration",
+        "machineId__in": "1,2",
+        "from": "2015-12-25T06:00:00",
+        "sort": "-avgVibration",
+    }
+
+
+def test_aggregate_error_hint_explains_metrics(api):
+    box = OntologyTools.from_api("http://unused", "mgr1", transport=api, aggregates=True)
+    out = json.loads(box.call("aggregate", {"object_type": "Machine", "filters": {"age__gt": "1"}}))
+    assert out["error"]["reasonCode"] == "INVALID_FILTER"
+    assert "countDistinct" in out["hint"] and "riskLevel" in out["hint"]
+    out = json.loads(box.call("aggregate", {"object_type": "Machine", "having": "count>2"}))
+    assert out["error"]["reasonCode"] == "TOOL_INPUT"

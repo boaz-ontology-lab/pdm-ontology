@@ -72,7 +72,7 @@ actions.yaml 밖에서 쓰는 코드다.
 | `UNKNOWN_USER` | 401 | `X-User-Id`가 없거나 없는 사용자 |
 | `NOT_FOUND` | 404 | 없는 객체 타입, 객체, 링크, 액션. 볼 수 없는 객체 |
 | `INVALID_INPUT` | 422 | 필수값 누락, 형식 오류, enum에 없는 값 (`comp5` 포함) |
-| `INVALID_FILTER` | 422 | 없는 속성으로 거르거나 연산자가 틀림 |
+| `INVALID_FILTER` | 422 | 없는 속성으로 거르거나 연산자가 틀림. 집계에서 묶거나 집계할 수 없는 속성 |
 | `METHOD_NOT_ALLOWED` | 405 | 경로는 있지만 그 메서드를 받지 않음. 예: `GET /actions/...` |
 | `HTTP_ERROR` | 그 밖 | 위 코드에 없는 HTTP 오류 |
 
@@ -109,6 +109,8 @@ actions.yaml 밖에서 쓰는 코드다.
 | `GET /objects/{type}/{id}` | 객체 하나 |
 | `GET /objects/{type}/{id}/links/{link}` | 링크를 따라간 객체 목록 |
 | `GET /objects/Machine/{id}/sensorReadings` | 센서 시계열 (`from`, `to`) |
+| `GET /aggregates/{type}` | 객체 집계. 묶기, 개수와 평균 등, 집계 결과 조건 |
+| `GET /aggregates/Machine/sensorReadings` | 여러 설비의 센서 시계열 집계 (`from`, `to`) |
 
 - 모든 조회 API에 `X-User-Id`가 필요하다. 없거나 없는 사용자면 401 `UNKNOWN_USER`이고, 입력 검사보다 먼저 한다.
 - 없는 객체 타입, 객체, 링크는 404 `NOT_FOUND`, id 형식이 틀리면(`/objects/Machine/abc`) 422 `INVALID_INPUT`이다.
@@ -151,6 +153,7 @@ GET /objects/Machine?riskLevel=HIGH&errorCount7d__gte=3&limit=20&offset=0
 |---|---|---|
 | `속성=값` | 같음 | `status=DOWN` |
 | `속성__gte=값`, `속성__lte=값` | 크거나 같음, 작거나 같음 | `errorCount7d__gte=3` |
+| `속성__gt=값`, `속성__lt=값` | 큼(초과), 작음(미만). "최근 N일"처럼 시작 시각을 뺄 때 쓴다 | `datetime__gt=2015-12-02T06:00:00` |
 | `속성__in=값1,값2` | 목록 중 하나 | `model__in=model1,model2` |
 | `sort=속성`, `sort=-속성` | 오름차순, 내림차순 | `sort=-errorCount7d` |
 | `limit`, `offset` | 페이지. `limit` 기본 50, 최대 500 | |
@@ -205,12 +208,64 @@ GET /objects/Machine/17/sensorReadings?from=2016-01-01T03:00:00&to=2016-01-01T06
 - `range`는 실제로 쓴 범위다. 범위가 비면(`from`이 `to`나 기준 시각과 같거나 뒤) 422 `INVALID_INPUT`이다.
 - 받는 쿼리 파라미터는 `from`, `to`, `explain`뿐이다.
 
+### 집계
+
+목록을 받아 직접 세지 않고, DB에서 묶어 센다 (결정 23). 행 필터와 가림은 목록 조회와 같다.
+
+```
+GET /aggregates/FailureEvent?groupBy=machineId&datetime__gte=2015-07-01T00:00:00&count__gte=8&sort=-count
+```
+
+```json
+{
+  "type": "FailureEvent",
+  "groupBy": ["machineId"],
+  "metrics": ["count"],
+  "total": 6,
+  "items": [{"machineId": 13, "count": 9}, {"machineId": 83, "count": 9}]
+}
+```
+
+| 쿼리 파라미터 | 뜻 | 예 |
+|---|---|---|
+| `groupBy=속성,속성` | 묶을 속성. 저장 속성과 파생 속성, 3개까지. 없으면 전체를 하나로 센다 | `groupBy=status,riskLevel` |
+| `metrics=집계,집계` | `count`, `countDistinct:속성`, `sum:속성`, `avg:속성`, `min:속성`, `max:속성`. 10개까지, 기본 `count` | `metrics=count,max:datetime` |
+| 필터 | 집계 전에 행을 거른다. 목록 조회의 필터와 같다 | `datetime__gte=2015-07-01T00:00:00` |
+| `집계이름=값`, `__gt`, `__gte`, `__lt`, `__lte` | 집계 결과를 거른다(having) | `count__gte=8` |
+| `sort` | groupBy나 집계 이름. 앞에 `-`면 내림차순. 그 뒤에 groupBy 오름차순이 붙는다 | `sort=-count` |
+| `limit`, `offset`, `explain` | 목록 조회와 같다. `limit`은 그룹 수다 | |
+
+- 응답 항목의 키는 groupBy 다음에 집계 이름이다. 집계 이름은 함수와 속성을 이은 camelCase다: `count`, `avgAge`, `maxDatetime`, `countDistinctComp`.
+- `sum`, `avg`는 int, float에만, `min`, `max`는 int, float, datetime에만 쓴다. `avg`는 실수, `count`는 정수다.
+- `total`은 집계 결과 조건까지 거친 그룹 수다.
+- 없는 속성, 맞지 않는 타입, 정책으로 가린 속성을 묶거나 집계하면 422 `INVALID_FILTER`, 없는 함수나 형식 오류는 422 `INVALID_INPUT`이다.
+- 링크를 건너 묶지는 않는다. 예를 들어 벤더 A 설비의 고장은 `machineId__in`으로 거르거나, 설비 목록과 따로 맞춘다.
+
+```
+GET /aggregates/Machine/sensorReadings?groupBy=machineId&metrics=avg:vibration&from=2015-12-25T06:00:00&sort=-avgVibration&limit=3
+```
+
+```json
+{
+  "type": "Machine",
+  "series": "sensorReadings",
+  "range": {"from": "2015-12-25T06:00:00", "to": "2016-01-01T06:00:00"},
+  "groupBy": ["machineId"],
+  "metrics": ["avgVibration"],
+  "total": 100,
+  "items": [{"machineId": 15, "avgVibration": 46.28}, {"machineId": 28, "avgVibration": 44.81}]
+}
+```
+
+- 범위 규칙은 센서 시계열과 같다. `from < datetime <= to`이고, 아무것도 주지 않으면 최근 24시간이다.
+- `groupBy`와 필터는 `machineId`만 쓴다. 집계에는 `volt`, `rotate`, `pressure`, `vibration`, `datetime`을 쓴다.
+
 ### explain
 
-어떤 목록 조회든(객체 목록, 링크, 센서 시계열) `?explain=true`를 붙이면, 엔진이 만든 SQL과 적용된 정책을 함께 돌려준다. 발표와 디버깅용이다.
+어떤 목록 조회든(객체 목록, 링크, 센서 시계열, 집계) `?explain=true`를 붙이면, 엔진이 만든 SQL과 적용된 정책을 함께 돌려준다. 발표와 디버깅용이다.
 
 - `sql`은 `items`를 고른 SELECT 문에 파라미터 값을 채운 문자열이다. `total`을 센 문장은 넣지 않는다.
-- `policy`는 이 조회가 읽는 테이블(객체 목록과 링크는 도착 객체의 source, 센서 시계열은 `raw.telemetry`)에 실행자의 역할로 걸린 정책이다. 모양은 `ontology/policies.yaml`을 읽은 `rowFilter`(규칙과 설명 목록)와 `maskedColumns`(DB 컬럼 이름, 이름순)이고, 걸린 것만 담는다. 걸린 것이 없으면(MANAGER 등 `policies.yaml`에 없는 역할) `{}`다. 예시는 venA의 설비 목록이라 행 필터만 있고, 가림은 센서 시계열에만 나온다.
+- `policy`는 이 조회가 읽는 테이블(객체 목록과 링크는 도착 객체의 source, 센서 시계열과 그 집계는 `raw.telemetry`, 객체 집계는 그 객체의 source)에 실행자의 역할로 걸린 정책이다. 모양은 `ontology/policies.yaml`을 읽은 `rowFilter`(규칙과 설명 목록)와 `maskedColumns`(DB 컬럼 이름, 이름순)이고, 걸린 것만 담는다. 걸린 것이 없으면(MANAGER 등 `policies.yaml`에 없는 역할) `{}`다. 예시는 venA의 설비 목록이라 행 필터만 있고, 가림은 센서 시계열에만 나온다.
 - `explain`은 `true`, `false`만 받는다. 다른 값은 422 `INVALID_INPUT`이다.
 
 ```json
@@ -235,6 +290,7 @@ GET /objects/Machine/17/sensorReadings?from=2016-01-01T03:00:00&to=2016-01-01T06
 | 다른 회사 객체에서 링크를 따라가거나 시계열을 조회 | 404 `NOT_FOUND`. 출발 객체가 없는 것과 같다 |
 | 액션 입력이 다른 회사 객체를 가리킴 (`failureId` 등) | 422 `INVALID_INPUT`. 없는 객체와 같은 문구다 (결정 22) |
 | 가린 속성으로 거르거나 정렬 | 422 `INVALID_FILTER` |
+| 집계 | 보이는 행만 센다. 가린 속성과 센서 값(`volt` 등)은 묶거나 집계할 수 없다. 422 `INVALID_FILTER`. 센서 시계열 집계의 `count`, `min:datetime` 같은 시각 집계는 된다 |
 
 정책 조건은 엔진이 SQL에 직접 넣으므로, 링크를 따라가도 제한을 우회할 수 없다. 링크의 도착 객체와 파생 속성 SQL의 `{객체타입}` 자리에도 같은 행 필터가 들어가서, 파생 속성(`status`, `riskLevel` 등)도 보이는 행만으로 계산한다.
 가린 속성의 값은 `null`이지만, 그 속성을 읽는 파생 속성은 원래 값으로 계산한다.

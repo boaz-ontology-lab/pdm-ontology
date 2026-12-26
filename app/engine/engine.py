@@ -1,5 +1,5 @@
-"""조회 엔진. 객체 하나(get), 객체 목록(list), 링크 따라가기(follow, links), 시계열(series)을
-DB에서 읽는다.
+"""조회 엔진. 객체 하나(get), 객체 목록(list), 링크 따라가기(follow, links), 시계열(series),
+집계(aggregate, series_aggregate)를 DB에서 읽는다.
 
 응답 모양은 docs/api.md 2절 "객체 표현"이다.
 
@@ -26,7 +26,7 @@ from psycopg.rows import dict_row
 from app import clock as vclock
 from app.engine import query as q
 from app.engine.access import Access, default_policy
-from app.engine.query import ListQuery, QueryError, Statement
+from app.engine.query import AggregateQuery, ListQuery, QueryError, Statement
 from app.engine.spec import Link, ObjectType, Ontology, Series
 from app.policy.policy import Policy
 
@@ -113,6 +113,53 @@ class SeriesPage:
             "total": len(self.items),
             "items": [{k: _json(v) for k, v in row.items()} for row in self.items],
             "masked": list(self.masked),
+        }
+
+
+@dataclass(frozen=True)
+class AggregatePage:
+    """GET /aggregates/{type}의 응답. total은 having까지 거친 그룹 수다."""
+
+    type: str
+    query: AggregateQuery
+    total: int
+    items: tuple[Mapping[str, Any], ...]
+    statement: Statement
+    policy: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "groupBy": list(self.query.group_by),
+            "metrics": [m.name for m in self.query.metrics],
+            "total": self.total,
+            "items": [{k: _json(row[k]) for k in self.query.columns} for row in self.items],
+        }
+
+
+@dataclass(frozen=True)
+class SeriesAggregatePage:
+    """GET /aggregates/{type}/{시계열}의 응답. 범위는 start < 시각 <= end다."""
+
+    type: str
+    series: Series
+    start: datetime
+    end: datetime
+    query: AggregateQuery
+    total: int
+    items: tuple[Mapping[str, Any], ...]
+    statement: Statement
+    policy: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "series": self.series.name,
+            "range": {"from": _json(self.start), "to": _json(self.end)},
+            "groupBy": list(self.query.group_by),
+            "metrics": [m.name for m in self.query.metrics],
+            "total": self.total,
+            "items": [{k: _json(row[k]) for k in self.query.columns} for row in self.items],
         }
 
 
@@ -311,6 +358,73 @@ class QueryEngine:
             items=items,
             statement=statement,
             masked=self.access.masked_fields(series),
+            policy=self.access.explain(series.source),
+        )
+
+    def aggregate(self, type_name: str, params: Mapping[str, str] | None = None) -> AggregatePage:
+        """집계 API. params는 쿼리 문자열 그대로다 (query.parse_aggregate_query).
+
+        행 필터는 목록 조회와 같이 걸린다. 그래서 VENDOR의 개수와 평균은 보이는 행만으로 센다.
+        """
+        obj = self.object_type(type_name)
+        masked = frozenset(self.access.masked_properties(obj))
+        aq = q.parse_aggregate_query(obj, params or {}, masked)
+        now, access = self.clock(), self.access
+        select, count = q.select_aggregate(obj, aq, access)
+        with self._snapshot():
+            total = self._fetch(q.with_clock(count, now, access))[0]["count"]
+            statement = q.with_clock(select, now, access)
+            items = tuple(self._fetch(statement))
+        return AggregatePage(
+            type=obj.name,
+            query=aq,
+            total=total,
+            items=items,
+            statement=statement,
+            policy=access.explain(obj.source),
+        )
+
+    def series_aggregate(
+        self, type_name: str, series_name: str, params: Mapping[str, str] | None = None
+    ) -> SeriesAggregatePage:
+        """시계열 집계 API. 범위(from, to)는 시계열 API와 같은 규칙이다 (query.parse_series_range).
+
+        가린 필드는 집계할 수 없다(INVALID_FILTER). 개수와 시각은 가리지 않는다.
+        """
+        obj = self.object_type(type_name)
+        series = obj.timeseries.get(series_name)
+        if series is None:
+            raise QueryError("NOT_FOUND", f"{type_name}에 시계열 {series_name}이 없습니다")
+        params = params or {}
+        masked = frozenset(self.access.masked_fields(series))
+        violations: list[dict[str, Any]] = []
+        aq = None
+        try:
+            aq = q.parse_series_aggregate_query(obj, series, params, masked)
+        except QueryError as e:
+            violations += e.violations
+        try:
+            ranged = {k: params[k] for k in ("from", "to") if k in params}
+            start, end = q.parse_series_range(ranged, self.clock())
+        except QueryError as e:
+            violations += e.violations
+        if violations or aq is None:
+            message = "; ".join(v["detail"]["problem"] for v in violations)
+            raise QueryError(violations[0]["code"], message, violations)
+        select, count = q.select_series_aggregate(series, aq, start, end, self.access)
+        with self._snapshot():
+            total = self._fetch(q.with_actor(count, self.access))[0]["count"]
+            statement = q.with_actor(select, self.access)
+            items = tuple(self._fetch(statement))
+        return SeriesAggregatePage(
+            type=obj.name,
+            series=series,
+            start=start,
+            end=end,
+            query=aq,
+            total=total,
+            items=items,
+            statement=statement,
             policy=self.access.explain(series.source),
         )
 

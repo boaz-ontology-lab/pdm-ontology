@@ -11,7 +11,7 @@ import pytest
 from test_eval_ontology_tool import FakeApi
 
 from eval.runners import states
-from eval.runners.run import Setup, call_cost, done_keys, plan, run_one
+from eval.runners.run import S3A_RULE, Setup, call_cost, done_keys, plan, run_one
 from eval.score_cq import bootstrap, grade, mcnemar, parse_answer, report
 
 
@@ -346,3 +346,45 @@ def test_report_hypotheses_and_pairs():
     assert "H1 지지 (" in text and "H4 지지 (" in text
     assert "H5 판정 불가" in text  # L4 문항이 없다
     assert "| Q10 → Q11 | 0/3 → 0/3 | 3/3 → 3/3 |" in text
+
+
+def test_s3a_adds_aggregate_tools_and_one_rule(setup):
+    box, prompt = setup.tools_for("S3A", QUESTION)
+    assert [t["function"]["name"] for t in box.tools][-2:] == [
+        "aggregate",
+        "aggregate_sensor_readings",
+    ]
+    assert "aggregate, aggregate_sensor_readings로 DB에서 센다" in prompt
+    box3, prompt3 = setup.tools_for("S3", QUESTION)
+    assert "aggregate" not in [t["function"]["name"] for t in box3.tools]
+    assert prompt.replace(S3A_RULE, "") == prompt3
+
+
+def test_report_compares_s3a_on_l3():
+    answers = {f"CQ0{i}": {"type": "machine_set", "value": [1]} for i in range(21, 31)}
+    results = []
+    for i in range(21, 31):
+        for run in (1, 2):
+            results.append(_rec(f"CQ0{i}", "S3", run, i % 2 == 0, 0.04))
+            results.append(_rec(f"CQ0{i}", "S3A", run, True, 0.01))
+    text = report(results, answers)
+    assert "## 집계 도구 (S3A, 사후): L3" in text
+    assert "| S3A | 20/20 | 100% | 16/16 (100%) |" in text
+    assert "| S3A - S3 | 10 | +50.0%p |" in text
+    assert "S3A만 5, S3만 0" in text
+
+
+def test_report_splits_heldout_on_retest():
+    ids = [f"CQ0{i}" for i in range(21, 31)] + ["CQ045", "CQ046"]
+    answers = {q: {"type": "machine_set", "value": [1]} for q in ids}
+    questions = {q: {"id": q, "level": "L3", "heldout": q >= "CQ045"} for q in ids}
+    results = []
+    for q in ids:
+        for run in (1, 2):
+            results.append(_rec(q, "S1", run, q < "CQ025", 0.005))
+            results.append(_rec(q, "S3A", run, True, 0.02))
+    text = report(results, answers, questions)
+    assert "## L3 재실험 (원래 L3과 held-out)" in text
+    assert "## 집계 도구 (S3A, 사후): L3" not in text
+    assert "| S1 | 8/20 (40%) | 0/4 (0%) | 8/24 (33%) |" in text
+    assert "| S3A - S1 | held-out | 2 | +100.0%p |" in text
